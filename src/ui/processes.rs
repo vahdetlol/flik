@@ -1,0 +1,561 @@
+use super::{components::*, navigation::Page, theme::*};
+use crate::model::{
+    Sample,
+    processes::{
+        Process, ProcessId, ProcessSignal, ProcessSort, ProcessTreeRow, Processes, UserProcessAction,
+    },
+};
+use crate::{config::Preferences, sampling::Sampler};
+use eframe::egui::{
+    self, Align, Button, Rect, RichText, ScrollArea, Stroke, TextEdit, Ui, pos2, vec2,
+};
+use std::{io, sync::Arc};
+
+#[derive(Default)]
+pub struct View {
+    query: String,
+    pub focus_search: bool,
+    filter: Filter,
+    // Snapshot-local indices, invalidated whenever a new update arrives.
+    rows: Vec<ProcessTreeRow>,
+    rows_valid: bool,
+    action: Option<Action>,
+    pub summary: Option<[usize; SUMMARY_LIMIT]>,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Filter {
+    #[default]
+    All,
+    Running,
+    Sleeping,
+    Stopped,
+    Zombie,
+}
+
+impl Filter {
+    fn matches(self, p: &Process) -> bool {
+        match self {
+            Self::All => true,
+            Self::Running => p.state == 'R',
+            Self::Sleeping => matches!(p.state, 'S' | 'D' | 'I'),
+            Self::Stopped => matches!(p.state, 'T' | 't'),
+            Self::Zombie => p.state == 'Z',
+        }
+    }
+}
+
+struct Action {
+    id: ProcessId,
+    name: Arc<str>,
+    signal: ProcessSignal,
+    request: Option<UserProcessAction>,
+    result: Option<io::Result<()>>,
+}
+
+const SIGNALS: [(ProcessSignal, &str); 4] = [
+    (ProcessSignal::Terminate, "Terminate"),
+    (ProcessSignal::Stop, "Suspend"),
+    (ProcessSignal::Continue, "Resume"),
+    (ProcessSignal::Kill, "Force quit"),
+];
+
+impl Action {
+    fn new(p: &Process, signal: ProcessSignal) -> Self {
+        Self {
+            id: p.id,
+            name: p.name.clone(),
+            signal,
+            request: Some(p.user_action(signal)),
+            result: None,
+        }
+    }
+}
+
+struct Order {
+    sort: ProcessSort,
+    descending: bool,
+}
+
+impl View {
+    pub fn invalidate(&mut self) {
+        self.rows.clear();
+        self.rows_valid = false;
+        self.summary = None;
+    }
+
+    pub fn dialog(&mut self, ctx: &egui::Context, sampler: &Sampler) {
+        let Some(action) = &mut self.action else {
+            return;
+        };
+        if action.request.is_none() && action.result.is_none() {
+            action.result = sampler.action_result();
+        }
+        let response = egui::Modal::new(egui::Id::unique("process-confirm")).show(ctx, |ui| {
+            ui.set_max_width(390.0);
+            let label = SIGNALS.iter().find(|(s, _)| *s == action.signal).unwrap().1;
+            ui.heading(format!("{label} · PID {}", action.id.pid));
+            ui.label(action.name.as_ref());
+            if let Some(result) = &action.result {
+                match result {
+                    Ok(()) => {
+                        ui.colored_label(palette().accent, "Signal sent.");
+                    }
+                    Err(error) => {
+                        let reason = match error.kind() {
+                            io::ErrorKind::PermissionDenied => "Permission denied",
+                            io::ErrorKind::NotFound => "Process exited or changed",
+                            io::ErrorKind::Unsupported => "Unsupported on this system",
+                            _ => "Process action failed",
+                        };
+                        ui.colored_label(palette().error, format!("{reason} · {error}"));
+                    }
+                }
+                if ui.button("Close").clicked() {
+                    ui.close();
+                }
+            } else if action.request.is_some() {
+                if matches!(
+                    action.signal,
+                    ProcessSignal::Terminate | ProcessSignal::Kill
+                ) {
+                    ui.colored_label(palette().warning, "Unsaved work may be lost.");
+                }
+                ui.label("Send this signal to the selected process?");
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        ui.close();
+                    }
+                    if ui.button(format!("Confirm {label}")).clicked()
+                        && let Some(request) = action.request.take()
+                        && let Err(error) = sampler.submit(request)
+                    {
+                        action.result = Some(Err(error));
+                    }
+                });
+            } else {
+                note(ui, "Sending signal…");
+            }
+        });
+        if response.should_close() && (action.request.is_some() || action.result.is_some()) {
+            self.action = None;
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        reading: Option<&Sample<Processes>>,
+        prefs: &mut Preferences,
+    ) {
+        heading(ui, Page::Processes, "100% CPU = one logical CPU", "");
+        let filter_changed = ui
+            .horizontal(|ui| {
+                let width = (ui.available_width() - 70.0).clamp(120.0, 380.0);
+                let search = ui.add(
+                    TextEdit::singleline(&mut self.query)
+                        .id_salt("process-filter")
+                        .hint_text("Filter by name, PID, user or command")
+                        .desired_width(width),
+                );
+                if std::mem::take(&mut self.focus_search) {
+                    search.request_focus();
+                }
+                if ui
+                    .add_enabled(!self.query.is_empty(), Button::new("Clear"))
+                    .clicked()
+                {
+                    self.query.clear();
+                    search.request_focus();
+                    return true;
+                }
+                search.changed()
+            })
+            .inner;
+        let Some(processes) = sample(ui, reading) else {
+            return;
+        };
+        let previous = (self.filter, prefs.process_tree);
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut prefs.process_tree, "Process tree");
+            for (state, label) in [
+                (Filter::All, "All"),
+                (Filter::Running, "Running"),
+                (Filter::Sleeping, "Sleeping"),
+                (Filter::Stopped, "Stopped"),
+                (Filter::Zombie, "Zombie"),
+            ] {
+                ui.selectable_value(&mut self.filter, state, label);
+            }
+            warnings(ui, processes.errors.len(), || {
+                processes
+                    .errors
+                    .iter()
+                    .take(8)
+                    .map(|e| format!("{} ({}): {}", e.source, e.count, e.error))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        });
+        let columns = columns(ui.available_width());
+        let mut order = Order {
+            sort: COLUMNS[prefs.process_sort_column].key,
+            descending: prefs.descending,
+        };
+        let sorted = header(ui, columns, Some(&mut order));
+        if sorted {
+            prefs.process_sort_column = COLUMNS
+                .iter()
+                .position(|c| c.key == order.sort)
+                .unwrap_or(2);
+            prefs.descending = order.descending;
+        }
+        let changed = sorted || previous != (self.filter, prefs.process_tree) || filter_changed;
+        if changed {
+            self.invalidate();
+        }
+        if !self.rows_valid {
+            let entries = &processes.entries;
+            if self.rows.capacity() > entries.len().max(64) * 4 {
+                self.rows.shrink_to(entries.len());
+            }
+            if self.filter == Filter::All && self.query.trim().is_empty() {
+                self.rows.reserve(entries.len());
+            }
+            self.rows.extend(
+                processes
+                    .search(&self.query)
+                    .filter(|(_, p)| self.filter.matches(p))
+                    .map(|(index, _)| ProcessTreeRow { index, depth: 0 }),
+            );
+            self.rows.sort_unstable_by(|a, b| {
+                order.sort.compare(&entries[a.index], &entries[b.index], order.descending)
+            });
+            if prefs.process_tree {
+                self.rows = processes.tree(&self.rows);
+            }
+            self.rows_valid = true;
+        }
+        let rows = &self.rows;
+        ui.small(format!(
+            "{} of {} processes · select a name for actions",
+            rows.len(),
+            processes.entries.len()
+        ));
+        if rows.is_empty() {
+            note(
+                ui,
+                if processes.entries.is_empty() {
+                    "No processes reported."
+                } else {
+                    "No matching processes."
+                },
+            );
+            return;
+        }
+        let mut list = ScrollArea::vertical()
+            .id_salt("process-list")
+            .auto_shrink([false, false]);
+        if changed {
+            list = list.vertical_scroll_offset(0.0);
+        }
+        let height = ui.spacing().interact_size.y;
+        list.show_rows(ui, height, rows.len(), |ui, range| {
+            for &ProcessTreeRow { index, depth } in &rows[range] {
+                let process = &processes.entries[index];
+                row(ui, columns, process, depth, prefs, Some(&mut self.action));
+            }
+        });
+    }
+}
+
+pub(super) const SUMMARY_LIMIT: usize = 16;
+
+pub fn summary(
+    ui: &mut Ui,
+    reading: &Sample<Processes>,
+    bottom: f32,
+    prefs: &Preferences,
+    cache: &mut Option<[usize; SUMMARY_LIMIT]>,
+) {
+    let data = reading.as_ref().ok();
+    let total = data.map(|p| format!("{} total · sorted by CPU", p.entries.len()));
+    heading(ui, Page::Processes, total.as_deref().unwrap_or(""), "");
+    let Some(processes) = sample(ui, Some(reading)) else {
+        return;
+    };
+    if processes.entries.is_empty() {
+        note(ui, "No processes reported.");
+        return;
+    }
+    let columns = columns(ui.available_width());
+    header(ui, columns, None);
+    let step = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let count = ((bottom - ui.next_widget_position().y) / step)
+        .floor()
+        .clamp(4.0, SUMMARY_LIMIT as f32) as usize;
+    let count = count.min(processes.entries.len());
+    let extent = vec2(ui.available_width(), step * count as f32);
+    if !ui.is_rect_visible(Rect::from_min_size(ui.next_widget_position(), extent)) {
+        ui.allocate_space(vec2(extent.x, extent.y - ui.spacing().item_spacing.y));
+        return;
+    }
+    let rows = cache.get_or_insert_with(|| {
+        // Maintain a sorted prefix of at most 16 indices. Most candidates only
+        // need a comparison with the last displayed process.
+        let entries = &processes.entries;
+        let mut top = [0; SUMMARY_LIMIT];
+        let len = entries.len().min(SUMMARY_LIMIT);
+        let compare = |a: usize, b: usize| ProcessSort::Cpu.compare(&entries[a], &entries[b], true);
+        for (i, slot) in top[..len].iter_mut().enumerate() {
+            *slot = i;
+        }
+        top[..len].sort_unstable_by(|&a, &b| compare(a, b));
+        for i in len..entries.len() {
+            if compare(i, top[len - 1]).is_lt() {
+                let at = top[..len].partition_point(|&j| compare(j, i).is_lt());
+                top.copy_within(at..len - 1, at + 1);
+                top[at] = i;
+            }
+        }
+        top
+    });
+    for &i in &rows[..count] {
+        row(ui, columns, &processes.entries[i], 0, prefs, None);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Column {
+    title: &'static str,
+    key: ProcessSort,
+    width: f32,
+}
+
+const COLUMNS: [Column; 8] = [
+    Column {
+        title: "Name",
+        key: ProcessSort::Name,
+        width: 2.2,
+    },
+    Column {
+        title: "PID",
+        key: ProcessSort::Pid,
+        width: 0.85,
+    },
+    Column {
+        title: "CPU",
+        key: ProcessSort::Cpu,
+        width: 0.9,
+    },
+    Column {
+        title: "Memory",
+        key: ProcessSort::Rss,
+        width: 1.15,
+    },
+    Column {
+        title: "User",
+        key: ProcessSort::User,
+        width: 1.25,
+    },
+    Column {
+        title: "Threads",
+        key: ProcessSort::Threads,
+        width: 0.9,
+    },
+    Column {
+        title: "Read",
+        key: ProcessSort::ReadRate,
+        width: 1.25,
+    },
+    Column {
+        title: "Write",
+        key: ProcessSort::WriteRate,
+        width: 1.25,
+    },
+];
+
+fn columns(width: f32) -> &'static [Column] {
+    let count = if width >= 900.0 {
+        8
+    } else if width >= 610.0 {
+        6
+    } else {
+        4
+    };
+    &COLUMNS[..count]
+}
+
+fn layout(ui: &mut Ui, columns: &[Column], height: f32) -> [Rect; 8] {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+    let mut weights = [0.0; 8];
+    for (weight, column) in weights.iter_mut().zip(columns) {
+        *weight = column.width;
+    }
+    cells(rect, weights)
+}
+
+fn header(ui: &mut Ui, columns: &[Column], mut order: Option<&mut Order>) -> bool {
+    let rects = layout(ui, columns, 24.0);
+    let mut changed = false;
+    for (col, rect) in columns.iter().zip(rects) {
+        let Some(order) = order.as_deref_mut() else {
+            let align = if col.key == ProcessSort::Name {
+                Align::LEFT
+            } else {
+                Align::RIGHT
+            };
+            cell(
+                ui,
+                rect,
+                RichText::new(col.title).size(SMALL).color(palette().muted),
+                align,
+            );
+            continue;
+        };
+        let selected = col.key == order.sort;
+        let label = RichText::new(col.title).size(SMALL).color(if selected {
+            palette().accent
+        } else {
+            palette().label
+        });
+        let button = Button::selectable(selected, label).truncate();
+        let response = ui.place(rect, button);
+        if selected {
+            let x = rect.right() - 7.0;
+            let y = rect.center().y;
+            let dy = if order.descending { 1.5 } else { -1.5 };
+            ui.painter().line(
+                vec![
+                    pos2(x - 3.0, y - dy),
+                    pos2(x, y + dy),
+                    pos2(x + 3.0, y - dy),
+                ],
+                Stroke::new(1.3, palette().accent),
+            );
+        }
+        if response
+            .on_hover_ui(|ui| {
+                ui.label(format!("Sort by {}", col.title));
+            })
+            .clicked()
+        {
+            order.descending = if selected {
+                !order.descending
+            } else {
+                !matches!(
+                    col.key,
+                    ProcessSort::Name | ProcessSort::Pid | ProcessSort::User
+                )
+            };
+            order.sort = col.key;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn row(
+    ui: &mut Ui,
+    columns: &[Column],
+    p: &Process,
+    depth: usize,
+    prefs: &Preferences,
+    actions: Option<&mut Option<Action>>,
+) {
+    let height = ui.spacing().interact_size.y;
+    let rects = layout(ui, columns, height);
+    let row = rects[0].union(rects[columns.len() - 1]);
+    if !ui.is_rect_visible(row) {
+        return;
+    }
+    if ui.rect_contains_pointer(row) {
+        ui.painter()
+            .rect_filled(row.expand2(vec2(3.0, 1.0)), 2, palette().track);
+    }
+    let [name, pid, cpu, rss, user, threads, read, write] = rects;
+    let mut name = name;
+    if depth > 0 {
+        name.min.x += (depth as f32 * 12.0).min(name.width() * 0.55);
+        ui.painter().hline(
+            name.left() - 8.0..=name.left() - 2.0,
+            name.center().y,
+            Stroke::new(1.0, palette().muted),
+        );
+    }
+    let display_name = p
+        .command_line
+        .as_deref()
+        .filter(|s| prefs.process_commands && !s.is_empty())
+        .unwrap_or(p.name.as_ref());
+    let title = if let Some(actions) = actions {
+        // Bind popup identity to the process even if sorting changes while open.
+        let id = ui.make_persistent_id(("actions", p.id));
+        let title = ui.interact(name, id, egui::Sense::click());
+        let mut area = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(name)
+                .layout(egui::Layout::left_to_right(Align::Center)),
+        );
+        area.shrink_clip_rect(name);
+        area.add(
+            egui::Label::new(display_name)
+                .truncate()
+                .sense(egui::Sense::hover())
+                .selectable(false),
+        );
+        egui::Popup::menu(&title).show(|ui| {
+            ui.small(format!("PID {} · {}", p.id.pid, p.name));
+            for (signal, label) in SIGNALS {
+                if ui.button(label).clicked() {
+                    *actions = Some(Action::new(p, signal));
+                    ui.close();
+                }
+            }
+        });
+        title
+    } else {
+        cell(ui, name, RichText::new(display_name), Align::LEFT)
+    };
+    title.on_hover_ui(|ui| {
+        ui.label(format!("{} · PID {} · {}", p.name, p.id.pid, p.state));
+        if let Some(cmd) = p.command_line.as_deref().filter(|s| !s.is_empty()) {
+            ui.label(cmd);
+        }
+    });
+    number(ui, pid, p.id.pid.to_string());
+    number(ui, cpu, percent(p.cpu_percent));
+    number(ui, rss, optional(p.rss_bytes, bytes));
+    if columns.len() >= 6 {
+        let username = p
+            .user
+            .as_deref()
+            .map(str::to_owned)
+            .unwrap_or_else(|| optional(p.uid, |uid| uid.to_string()));
+        cell(
+            ui,
+            user,
+            RichText::new(username).color(palette().label),
+            Align::RIGHT,
+        );
+        number(ui, threads, p.threads.to_string());
+    }
+    if columns.len() == 8 {
+        number(
+            ui,
+            read,
+            rate(
+                p.io.as_ref().and_then(|io| io.read_bytes_per_second),
+                prefs.rates_in_bits,
+            ),
+        );
+        number(
+            ui,
+            write,
+            rate(
+                p.io.as_ref().and_then(|io| io.write_bytes_per_second),
+                prefs.rates_in_bits,
+            ),
+        );
+    }
+}
