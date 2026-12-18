@@ -2,8 +2,9 @@ use super::SampleError;
 
 pub struct Cpu {
     /// Global usage across all logical CPUs, in the range 0..=100.
-    pub usage_percent: f32,
-    pub times: CpuTimes,
+    /// The first snapshot establishes the baseline for both interval values.
+    pub usage_percent: Option<f32>,
+    pub times: Option<CpuTimes>,
     pub model_name: Option<String>,
     /// Physical cores represented by the online CPUs, counting SMT siblings once.
     pub physical_core_count: Option<usize>,

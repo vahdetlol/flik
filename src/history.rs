@@ -137,7 +137,7 @@ impl Timeline {
         Batch {
             newest: Point {
                 sampled_at: now,
-                cpu_percent: cpu.map(|cpu| cpu.usage_percent),
+                cpu_percent: cpu.and_then(|cpu| cpu.usage_percent),
                 memory_percent: snapshot.memory.as_ref().ok().map(|ram| ram.usage_percent()),
                 cores: Cores::record(cpu.map(|c| c.logical_cpus.as_slice()).unwrap_or_default()),
                 gpus,

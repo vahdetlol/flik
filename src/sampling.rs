@@ -13,7 +13,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 pub struct Update {
@@ -68,21 +68,11 @@ impl Sampler {
                 let mut collectors = Collectors::default();
                 let mut timeline = Timeline::default();
                 let mut config = config;
-                let mut wait = config.refresh_interval;
+                // Publish gauges immediately. Take one short interval for rates
+                // before switching to the configured cadence (up to 10 seconds).
+                let mut interval = config.refresh_interval.min(Duration::from_millis(250));
 
-                loop {
-                    match changes.recv_timeout(wait) {
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        Ok(mut next) => {
-                            while let Ok(newer) = changes.try_recv() {
-                                next = newer;
-                            }
-                            config = next;
-                            wait = config.refresh_interval;
-                            continue;
-                        }
-                    }
+                'sampling: loop {
                     let snapshot = collectors.sample(Instant::now());
                     let sampled_at = snapshot.sampled_at;
                     let mut history = timeline.record(&snapshot, config);
@@ -102,10 +92,18 @@ impl Sampler {
                     }
 
                     // Skip missed ticks instead of running a burst of catch-up samples.
-                    wait = config
-                        .refresh_interval
-                        .checked_sub(sampled_at.elapsed())
-                        .unwrap_or(config.refresh_interval);
+                    let mut wait = interval.checked_sub(sampled_at.elapsed()).unwrap_or(interval);
+                    loop {
+                        match changes.recv_timeout(wait) {
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break 'sampling,
+                            Err(mpsc::RecvTimeoutError::Timeout) => break,
+                            Ok(next) => {
+                                config = changes.try_iter().last().unwrap_or(next);
+                                wait = config.refresh_interval;
+                            }
+                        }
+                    }
+                    interval = config.refresh_interval;
                 }
             })?;
 

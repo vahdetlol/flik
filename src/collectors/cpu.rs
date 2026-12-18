@@ -11,24 +11,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Default)]
 pub(super) struct CpuCollector {
     previous: Option<Counters>,
     stat_buffer: String,
     info: CpuInfo,
     info_at: Option<Instant>,
-}
-
-impl Default for CpuCollector {
-    fn default() -> Self {
-        // The sampler waits one interval before publishing the first snapshot.
-        let mut stat_buffer = String::new();
-        Self {
-            previous: Counters::read(&mut stat_buffer).ok(),
-            stat_buffer,
-            info: CpuInfo::default(),
-            info_at: None,
-        }
-    }
 }
 
 impl CpuCollector {
@@ -47,10 +35,12 @@ impl Collector for CpuCollector {
 
     fn collect(&mut self, sampled_at: Instant) -> Sample<Cpu> {
         let current = Counters::read(&mut self.stat_buffer)?;
-        let result = match &self.previous {
-            Some(old) => current.sample(old, sampled_at, &mut self.info, &mut self.info_at),
-            None => Err(SampleError::InvalidData("İlk işlemci ölçümü bekleniyor")),
-        };
+        let result = current.sample(
+            self.previous.as_ref(),
+            sampled_at,
+            &mut self.info,
+            &mut self.info_at,
+        );
         // Even a reset or an interval without ticks establishes a new baseline.
         self.previous = Some(current);
         result
@@ -97,14 +87,19 @@ impl Counters {
 
     fn sample(
         &self,
-        old: &Self,
+        old: Option<&Self>,
         now: Instant,
         info: &mut CpuInfo,
         info_at: &mut Option<Instant>,
     ) -> Sample<Cpu> {
-        let (usage_percent, times) = self.total.since(&old.total).ok_or(
-            SampleError::InvalidData("İşlemci sayaçları ilerlemedi veya sıfırlandı"),
-        )?;
+        let (usage_percent, times) = old
+            .map(|old| {
+                self.total.since(&old.total).ok_or(SampleError::InvalidData(
+                    "İşlemci sayaçları ilerlemedi veya sıfırlandı",
+                ))
+            })
+            .transpose()?
+            .unzip();
         let mut errors = Vec::new();
         let mut logical_cpus = Vec::with_capacity(self.logical.len());
         let mut needs_frequency = false;
@@ -113,8 +108,7 @@ impl Counters {
         for (&id, ticks) in &self.logical {
             // CPU IDs can have gaps. A newly online CPU has no previous interval.
             let (usage_percent, times) = old
-                .logical
-                .get(&id)
+                .and_then(|old| old.logical.get(&id))
                 .and_then(|previous| ticks.since(previous))
                 .unzip();
             let frequency_mhz = frequency_mhz(id, &mut path, &mut text, &mut errors);

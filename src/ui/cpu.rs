@@ -23,7 +23,7 @@ pub fn show(ui: &mut Ui, latest: Option<&Update>, prefs: &Preferences, height: f
         ui,
         Page::Cpu,
         data.and_then(|c| c.model_name.as_deref()).unwrap_or(""),
-        &percent(data.map(|c| c.usage_percent)),
+        &percent(data.and_then(|c| c.usage_percent)),
     );
     if let Some(update) = latest {
         PercentChart {
@@ -59,19 +59,19 @@ pub fn show(ui: &mut Ui, latest: Option<&Update>, prefs: &Preferences, height: f
             ],
         );
         if detail {
-            let t = &cpu.times;
+            let times = cpu.times.as_ref();
             section(ui, "CPU time");
             metrics(
                 ui,
                 [
-                    ("User", percent(Some(t.user_percent))),
-                    ("System", percent(Some(t.system_percent))),
-                    ("Idle", percent(Some(t.idle_percent))),
-                    ("I/O wait", percent(t.iowait_percent)),
-                    ("Nice", percent(Some(t.nice_percent))),
-                    ("Steal", percent(t.steal_percent)),
-                    ("Interrupts", percent(t.irq_percent)),
-                    ("Soft IRQ", percent(t.softirq_percent)),
+                    ("User", percent(times.map(|t| t.user_percent))),
+                    ("System", percent(times.map(|t| t.system_percent))),
+                    ("Idle", percent(times.map(|t| t.idle_percent))),
+                    ("I/O wait", percent(times.and_then(|t| t.iowait_percent))),
+                    ("Nice", percent(times.map(|t| t.nice_percent))),
+                    ("Steal", percent(times.and_then(|t| t.steal_percent))),
+                    ("Interrupts", percent(times.and_then(|t| t.irq_percent))),
+                    ("Soft IRQ", percent(times.and_then(|t| t.softirq_percent))),
                     (
                         "Load (5 min)",
                         optional(cpu.load_average, |a| format!("{:.2}", a[1])),
