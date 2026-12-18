@@ -9,7 +9,7 @@ use crate::model::{
 };
 use std::{
     collections::HashMap,
-    ffi::{CStr, c_char, c_int, c_long, c_ulong},
+    ffi::{CStr, c_char, c_int, c_ulong},
     fmt::Write as _,
     fs::{self, File},
     io::{self, Read},
@@ -349,7 +349,6 @@ fn read_ram() -> Sample<u64> {
 unsafe extern "C" {
     fn getauxval(kind: c_ulong) -> c_ulong;
     fn openat(dirfd: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
-    fn syscall(number: c_long, ...) -> c_long;
 }
 
 /// All lookups stay relative to the same `/proc/<pid>` directory. The kernel
@@ -720,45 +719,22 @@ fn action_error(error: io::Error) -> io::Error {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn send_signal(dir: &File, signal: ProcessSignal) -> io::Result<()> {
-    if !cfg!(target_os = "linux") {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
-    // Linux UAPI syscall and signal numbers. MIPS has its own syscall base,
-    // and the x32 ABI tags the syscall number.
-    let (number, stop, cont): (c_long, c_int, c_int) =
-        if cfg!(any(target_arch = "mips", target_arch = "mips32r6")) {
-            (4424, 23, 25)
-        } else if cfg!(any(target_arch = "mips64", target_arch = "mips64r6")) {
-            (5424, 23, 25)
-        } else if cfg!(any(target_arch = "sparc", target_arch = "sparc64")) {
-            (424, 17, 19)
-        } else if cfg!(all(target_arch = "x86_64", target_pointer_width = "32")) {
-            (0x40000000 | 424, 19, 18)
-        } else {
-            (424, 19, 18)
-        };
-    let sig = match signal {
-        ProcessSignal::Terminate => 15,  // SIGTERM
-        ProcessSignal::Kill => 9,        // SIGKILL
-        ProcessSignal::Stop => stop,     // SIGSTOP
-        ProcessSignal::Continue => cont, // SIGCONT
-    };
+    use rustix::process::{Signal, pidfd_send_signal};
 
-    // SAFETY: pidfd_send_signal accepts the same open /proc/<pid> directory
-    // used to verify identity. NULL siginfo and zero flags target that process
-    // alone. If it exited after verification the fd cannot target its successor.
-    let result = unsafe {
-        syscall(
-            number,
-            dir.as_raw_fd(),
-            sig,
-            std::ptr::null::<std::ffi::c_void>(),
-            0_u32,
-        )
+    let signal = match signal {
+        ProcessSignal::Terminate => Signal::TERM,
+        ProcessSignal::Kill => Signal::KILL,
+        ProcessSignal::Stop => Signal::STOP,
+        ProcessSignal::Continue => Signal::CONT,
     };
-    if result < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    // Use the same /proc/<pid> descriptor that supplied the verified identity.
+    // If the PID is reused, this descriptor cannot address the new process.
+    pidfd_send_signal(dir, signal).map_err(io::Error::from)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn send_signal(_: &File, _: ProcessSignal) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
