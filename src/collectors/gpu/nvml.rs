@@ -88,6 +88,16 @@ struct Memory {
 }
 
 #[repr(C)]
+#[derive(Default)]
+struct MemoryV2 {
+    version: u32,
+    total: u64,
+    reserved: u64,
+    free: u64,
+    used: u64,
+}
+
+#[repr(C)]
 struct Temperature {
     version: u32,
     sensor: u32,
@@ -193,11 +203,23 @@ impl Session {
             Utilization::default()
         )
         .and_then(|v| percent(v.gpu));
-        if let Some(vram) = get!(c"nvmlDeviceGetMemoryInfo", Get<Memory>, Memory::default()) {
-            if vram.total > 0 && vram.used <= vram.total {
+        // Match nvidia-smi's allocated VRAM. Only the legacy API includes
+        // memory reserved for the driver and firmware in the used count.
+        let memory = MemoryV2 {
+            version: size_of::<MemoryV2>() as u32 | (2 << 24),
+            ..MemoryV2::default()
+        };
+        let vram = get!(c"nvmlDeviceGetMemoryInfo_v2", Get<MemoryV2>, memory)
+            .map(|v| (v.total, v.used))
+            .or_else(|| {
+                get!(c"nvmlDeviceGetMemoryInfo", Get<Memory>, Memory::default())
+                    .map(|v| (v.total, v.used))
+            });
+        if let Some((total, used)) = vram {
+            if total > 0 && used <= total {
                 device.kind = Some(GpuKind::Dedicated);
-                m.vram_total_bytes = Some(vram.total);
-                m.vram_used_bytes = Some(vram.used);
+                m.vram_total_bytes = Some(total);
+                m.vram_used_bytes = Some(used);
             } else {
                 errors.push("NVML: geçersiz VRAM bilgisi".into());
             }
