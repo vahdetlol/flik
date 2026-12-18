@@ -1,4 +1,6 @@
 //! Paint egui triangles directly into the compositor's XRGB buffer.
+//! Retain textures and tile fingerprints, never a second image of the window.
+use super::damage::{Damage, TILE};
 use egui::{
     ClippedPrimitive, Color32, ColorImage, ImageData, Pos2, Rect, TextureId, TexturesDelta,
     epaint::{Primitive, Vertex, WHITE_UV},
@@ -8,17 +10,25 @@ use std::{collections::HashMap, sync::Arc};
 #[derive(Default)]
 pub(super) struct Painter {
     textures: HashMap<TextureId, Arc<ColorImage>>,
+    damage: Damage,
 }
 
 impl Painter {
+    // Texture contents belong to egui and outlive individual window surfaces.
+    pub fn forget_surface(&mut self) {
+        self.damage = Damage::default();
+    }
+
     pub fn prepare(
         &mut self,
         [width, height]: [usize; 2],
         scale: f32,
         meshes: &mut [ClippedPrimitive],
         delta: &mut TexturesDelta,
-    ) {
+    ) -> bool {
+        let mut patches = HashMap::new();
         for (id, updates) in delta.set.drain() {
+            let mut changed = Rect::NOTHING;
             for patch in updates {
                 let ImageData::Color(image) = patch.image;
                 if let Some([x, y]) = patch.pos {
@@ -27,12 +37,26 @@ impl Painter {
                         let start = (y + row) * atlas.width() + x;
                         atlas.pixels[start..start + data.len()].copy_from_slice(data);
                     }
+                    // Include the half-texel footprint of the bilinear sampler.
+                    let uv = |u: f32, v: f32| {
+                        egui::pos2(u / atlas.width() as f32, v / atlas.height() as f32)
+                    };
+                    changed = changed.union(Rect::from_min_max(
+                        uv(x as f32 - 0.5, y as f32 - 0.5),
+                        uv(
+                            (x + image.width()) as f32 + 0.5,
+                            (y + image.height()) as f32 + 0.5,
+                        ),
+                    ));
                 } else {
                     self.textures.insert(id, image);
+                    changed = Rect::EVERYTHING;
                 }
             }
+            patches.insert(id, changed);
         }
 
+        self.damage.begin([width, height]);
         let screen = Rect::from_min_max(Pos2::ZERO, egui::pos2(width as f32, height as f32));
         for job in meshes {
             let Primitive::Mesh(mesh) = &mut job.primitive else {
@@ -47,11 +71,29 @@ impl Painter {
                     v.pos *= scale;
                 }
             }
+            let patch = patches.get(&mesh.texture_id).copied();
+            self.damage.record(job, patch);
         }
+
+        self.damage.changed()
     }
 
-    pub fn paint(&mut self, pixels: &mut [u32], width: usize, meshes: Vec<ClippedPrimitive>) {
-        pixels.fill(0);
+    pub fn paint(
+        &mut self,
+        pixels: &mut [u32],
+        width: usize,
+        meshes: Vec<ClippedPrimitive>,
+        age: u8,
+    ) -> &[softbuffer::Rect] {
+        self.damage.prepare(age);
+        for rect in &self.damage.rects {
+            let x = rect.x as usize;
+            let end = x + rect.width.get() as usize;
+            for y in rect.y..rect.y + rect.height.get() {
+                let start = y as usize * width;
+                pixels[start + x..start + end].fill(0);
+            }
+        }
         for job in meshes {
             let Primitive::Mesh(mesh) = job.primitive else {
                 continue;
@@ -61,12 +103,14 @@ impl Painter {
                 pixels,
                 width,
                 clip: job.clip_rect,
+                damage: &self.damage,
             };
             for indices in mesh.indices.chunks_exact(3) {
                 let vertices = [0, 1, 2].map(|i| mesh.vertices[indices[i] as usize]);
                 target.triangle(vertices, texture);
             }
         }
+        &self.damage.rects
     }
 
     pub fn free(&mut self, mut delta: TexturesDelta) {
@@ -80,6 +124,7 @@ struct Target<'a> {
     pixels: &'a mut [u32],
     width: usize,
     clip: Rect,
+    damage: &'a Damage,
 }
 
 // Pixel centers lie at n + 0.5. Half-open spans cover shared edges once,
@@ -112,36 +157,46 @@ impl Target<'_> {
         vertices.sort_unstable_by(|a, b| a.pos.y.total_cmp(&b.pos.y));
         let [a, b, c] = vertices;
         let textured = vertices.iter().any(|v| v.uv != WHITE_UV);
-        for y in start..end {
-            let center = y as f32 + 0.5;
-            let mut left = edge(a, c, center);
-            let mut right = if center < b.pos.y {
-                edge(a, b, center)
-            } else {
-                edge(b, c, center)
-            };
-            if left.pos.x > right.pos.x {
-                std::mem::swap(&mut left, &mut right);
-            }
-            let x0 = first_pixel(left.pos.x).max(left_bound);
-            let x1 = first_pixel(right.pos.x).min(right_bound);
-            if x0 >= x1 {
-                continue;
-            }
-            let row = y * self.width;
-            let span = &mut self.pixels[row + x0..row + x1];
-            if !textured && left.color == right.color && left.color.a() == 255 {
-                span.fill(rgb(left.color));
-                continue;
-            }
-            let step = (right.pos.x - left.pos.x).recip();
-            for (i, pixel) in span.iter_mut().enumerate() {
-                let t = (((x0 + i) as f32 + 0.5 - left.pos.x) * step).clamp(0.0, 1.0);
-                let mut color = left.color.lerp_to_gamma(right.color, t);
-                if textured {
-                    color = color * sample(texture, left.uv.lerp(right.uv, t));
+        for band in start / TILE..end.div_ceil(TILE) {
+            let spans = self.damage.band(band);
+            for rect in spans {
+                let x_min = left_bound.max(rect.x as usize);
+                let x_max = right_bound.min((rect.x + rect.width.get()) as usize);
+                if x_min >= x_max {
+                    continue;
                 }
-                blend(pixel, color);
+                for y in start.max(band * TILE)..end.min((band + 1) * TILE) {
+                    let center = y as f32 + 0.5;
+                    let mut left = edge(a, c, center);
+                    let mut right = if center < b.pos.y {
+                        edge(a, b, center)
+                    } else {
+                        edge(b, c, center)
+                    };
+                    if left.pos.x > right.pos.x {
+                        std::mem::swap(&mut left, &mut right);
+                    }
+                    let x0 = first_pixel(left.pos.x).max(x_min);
+                    let x1 = first_pixel(right.pos.x).min(x_max);
+                    if x0 >= x1 {
+                        continue;
+                    }
+                    let row = y * self.width;
+                    let span = &mut self.pixels[row + x0..row + x1];
+                    if !textured && left.color == right.color && left.color.a() == 255 {
+                        span.fill(rgb(left.color));
+                        continue;
+                    }
+                    let step = (right.pos.x - left.pos.x).recip();
+                    for (i, pixel) in span.iter_mut().enumerate() {
+                        let t = (((x0 + i) as f32 + 0.5 - left.pos.x) * step).clamp(0.0, 1.0);
+                        let mut color = left.color.lerp_to_gamma(right.color, t);
+                        if textured {
+                            color = color * sample(texture, left.uv.lerp(right.uv, t));
+                        }
+                        blend(pixel, color);
+                    }
+                }
             }
         }
     }

@@ -1,5 +1,6 @@
 //! Single-window egui integration. Worker events and egui deadlines wake the
 //! event loop, so a static window needs no polling or graphics driver context.
+mod damage;
 mod raster;
 
 use crate::ui::App;
@@ -81,6 +82,7 @@ impl ApplicationHandler for Desktop {
                 self.app.set_hidden(hidden);
                 if hidden {
                     view.surface = None;
+                    view.painter.forget_surface();
                     view.redraw_requested = false;
                     events.set_control_flow(ControlFlow::Wait);
                 } else {
@@ -149,7 +151,7 @@ impl View {
     }
 
     fn draw(&mut self, events: &ActiveEventLoop, ctx: &Context, app: &mut App) -> Result<()> {
-        self.redraw_requested = false;
+        let requested = std::mem::take(&mut self.redraw_requested);
         let size = self.window.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
             return Ok(());
@@ -187,6 +189,7 @@ impl View {
         // pool when restoring from a much larger window or monitor.
         let pixels = size.width as usize * size.height as usize;
         if self.surface.is_none() || pixels < self.peak_pixels / 2 {
+            self.painter.forget_surface();
             self.surface = Some(softbuffer::Surface::new(
                 &self.display,
                 self.window.clone(),
@@ -195,18 +198,29 @@ impl View {
         }
         self.peak_pixels = self.peak_pixels.max(pixels);
         let mut meshes = ctx.tessellate(output.shapes, output.pixels_per_point);
-        self.painter.prepare(
+        // Acquiring the back buffer can block on the compositor. Skip it
+        // altogether when the image has not changed.
+        let changed = self.painter.prepare(
             [size.width as usize, size.height as usize],
             output.pixels_per_point,
             &mut meshes,
             &mut output.textures_delta,
         );
-        let surface = self.surface.as_mut().unwrap();
-        surface.resize(w, h)?;
-        let mut buffer = surface.buffer_mut()?;
-        self.painter.paint(&mut buffer, size.width as usize, meshes);
-        self.window.pre_present_notify();
-        buffer.present()?;
+        if changed || !requested {
+            let surface = self.surface.as_mut().unwrap();
+            surface.resize(w, h)?;
+            let mut buffer = surface.buffer_mut()?;
+            let age = buffer.age();
+            let damage = self
+                .painter
+                .paint(&mut buffer, size.width as usize, meshes, age);
+            self.window.pre_present_notify();
+            if !requested && age == 1 {
+                buffer.present()?;
+            } else {
+                buffer.present_with_damage(damage)?;
+            }
+        }
         self.painter.free(output.textures_delta);
         events.set_control_flow(repaint.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
         Ok(())
