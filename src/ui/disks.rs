@@ -24,7 +24,7 @@ pub fn show(
         return;
     };
     if disk.filesystems.is_empty() {
-        note(ui, "No mounted filesystems reported.");
+        empty(ui, "No mounted filesystems reported.");
     }
     for fs in disk
         .filesystems

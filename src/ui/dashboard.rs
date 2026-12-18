@@ -1,9 +1,9 @@
 use super::{
     App,
-    components::{divider, heading, note},
+    components::{divider, heading, loading, note},
     cpu, disks, gpu, memory,
     navigation::Page,
-    network, processes,
+    network, processes, sensors,
     settings::{self, Preferences},
     theme::*,
 };
@@ -16,11 +16,11 @@ pub(super) fn show(ui: &mut Ui, app: &mut App) {
         .frame(
             Frame::new()
                 .fill(palette().canvas)
-                .inner_margin(Margin::symmetric(pad, 12)),
+                .inner_margin(Margin::symmetric(pad, pad.min(12))),
         )
         .show(ui, |ui| {
             let prefs = &app.preferences;
-            if prefs.compact {
+            if prefs.compact || ui.available_height() < 350.0 {
                 ui.spacing_mut().interact_size.y = 19.0;
                 ui.spacing_mut().item_spacing.y = 2.0;
             }
@@ -45,6 +45,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut App) {
                         height,
                         &mut app.processes.summary,
                     ),
+                    Page::Sensors => sensors::show(ui, latest, app.preferences.fahrenheit),
                     Page::Cpu => cpu::show(ui, latest, &app.preferences, chart_height, true),
                     Page::Memory => memory::show(ui, latest, &app.preferences, chart_height, true),
                     Page::Gpu => gpu::show(ui, latest, true, &app.preferences),
@@ -67,14 +68,14 @@ fn overview(
 ) {
     let Some(update) = latest else {
         heading(ui, Page::Overview, "", "");
-        note(ui, "Loading · waiting for the first sample…");
+        loading(ui, "Waiting for the first sample…");
         return;
     };
     let mut panels = [Page::Overview; 6];
     let mut count = 0;
-    for (panel, visible) in settings::PANELS.into_iter().zip(prefs.panels) {
-        if visible {
-            panels[count] = panel;
+    for index in prefs.panel_order {
+        if prefs.panels[index] {
+            panels[count] = settings::PANELS[index];
             count += 1;
         }
     }

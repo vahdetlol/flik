@@ -33,6 +33,7 @@ pub enum Page {
     Disks,
     Network,
     Processes,
+    Sensors,
     Settings,
 }
 
@@ -53,6 +54,8 @@ pub struct Preferences {
     pub grid: bool,
     pub show_cores: bool,
     pub panels: [bool; 6],
+    pub panel_order: [usize; 6],
+    pub process_columns: [bool; 7],
     pub startup: Page,
     pub process_tree: bool,
     pub process_commands: bool,
@@ -78,6 +81,8 @@ impl Default for Preferences {
             grid: true,
             show_cores: true,
             panels: [true; 6],
+            panel_order: [0, 1, 2, 3, 4, 5],
+            process_columns: [true; 7],
             startup: Page::Overview,
             process_tree: false,
             process_commands: false,
@@ -90,7 +95,10 @@ impl Default for Preferences {
 
 impl Preferences {
     fn validate(&self) -> io::Result<()> {
-        if !(250..=10000).contains(&self.refresh_ms)
+        let mut order = self.panel_order;
+        order.sort_unstable();
+        if order != [0, 1, 2, 3, 4, 5]
+            || !(250..=10000).contains(&self.refresh_ms)
             || !(30..=3600).contains(&self.history_seconds)
             || !(480..=16384).contains(&self.window_size[0])
             || !(340..=16384).contains(&self.window_size[1])

@@ -62,13 +62,11 @@ pub fn optional<T>(value: Option<T>, format: impl FnOnce(T) -> String) -> String
 pub fn sample<'a, T>(ui: &mut Ui, sample: Option<&'a Sample<T>>) -> Option<&'a T> {
     match sample {
         Some(Ok(data)) => return Some(data),
-        None => note(ui, "Loading · waiting for the first sample…"),
-        Some(Err(SampleError::Inactive)) => note(ui, "Unsupported on this system."),
+        None => loading(ui, "Waiting for the first sample…"),
+        Some(Err(SampleError::Inactive)) => empty(ui, "Unsupported on this system."),
         Some(Err(error)) => {
             let message = match error {
-                SampleError::Read(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                    "Permission denied"
-                }
+                _ if denied(error) => "⚠  Permission denied",
                 SampleError::Read(e) if e.kind() == std::io::ErrorKind::Unsupported => {
                     "Unsupported on this system"
                 }
@@ -83,16 +81,48 @@ pub fn sample<'a, T>(ui: &mut Ui, sample: Option<&'a Sample<T>>) -> Option<&'a T
     None
 }
 
+pub fn loading(ui: &mut Ui, text: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(palette().accent, "•••  Loading");
+        ui.label(text);
+    });
+}
+
+pub fn empty(ui: &mut Ui, text: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(palette().muted, "—  No data");
+        note(ui, text);
+    });
+}
+
+pub fn denied(error: &SampleError) -> bool {
+    matches!(error, SampleError::Read(e) if e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
 pub fn note(ui: &mut Ui, text: &str) {
     ui.add(Label::new(RichText::new(text).color(palette().muted)).wrap());
 }
 
 pub fn warnings(ui: &mut Ui, count: usize, details: impl FnOnce() -> String) {
+    reading_errors(ui, count, false, details);
+}
+
+pub fn reading_errors(
+    ui: &mut Ui,
+    count: usize,
+    restricted: bool,
+    details: impl FnOnce() -> String,
+) {
     if count > 0 {
+        let (message, color) = if restricted {
+            ("⚠  Permission denied for some readings", palette().error)
+        } else {
+            ("Some readings unavailable", palette().warning)
+        };
         ui.label(
-            RichText::new(format!("Some readings unavailable ({count})"))
+            RichText::new(format!("{message} ({count})"))
                 .size(SMALL)
-                .color(palette().warning),
+                .color(color),
         )
         .on_hover_ui(|ui| {
             ui.label(details());
@@ -101,14 +131,19 @@ pub fn warnings(ui: &mut Ui, count: usize, details: impl FnOnce() -> String) {
 }
 
 pub fn source_errors(ui: &mut Ui, errors: &[(String, SampleError)]) {
-    warnings(ui, errors.len(), || {
-        errors
-            .iter()
-            .take(8)
-            .map(|(path, e)| format!("{path} · {e}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    });
+    reading_errors(
+        ui,
+        errors.len(),
+        errors.iter().any(|(_, e)| denied(e)),
+        || {
+            errors
+                .iter()
+                .take(8)
+                .map(|(path, e)| format!("{path} · {e}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        },
+    );
 }
 
 /// One line with a fixed title and reading. Only the device description elides.
@@ -175,7 +210,7 @@ fn metric_at(ui: &mut Ui, row: Rect, label: &str, value: impl Into<String>) -> R
 }
 
 pub fn metrics<const N: usize>(ui: &mut Ui, rows: [(&str, String); N]) {
-    let columns = if ui.available_width() >= 355.0 { 2 } else { 1 };
+    let columns = if ui.available_width() >= 430.0 { 2 } else { 1 };
     let gap = GUTTER * 1.5;
     let height = ui.spacing().interact_size.y;
     let mut values = rows.into_iter();
@@ -185,7 +220,12 @@ pub fn metrics<const N: usize>(ui: &mut Ui, rows: [(&str, String); N]) {
         for (col, (label, value)) in values.by_ref().take(columns).enumerate() {
             if ui.is_rect_visible(row) {
                 let pos = row.min + vec2(col as f32 * (width + gap), 0.0);
-                metric_at(ui, Rect::from_min_size(pos, vec2(width, height)), label, value);
+                metric_at(
+                    ui,
+                    Rect::from_min_size(pos, vec2(width, height)),
+                    label,
+                    value,
+                );
             } else {
                 ui.skip_ahead_auto_ids(2);
             }

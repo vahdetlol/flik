@@ -30,7 +30,7 @@ pub fn show(
     };
     warnings(ui, gpu.errors.len(), || gpu.errors.join("\n"));
     if gpu.devices.is_empty() && gpu.errors.is_empty() {
-        note(ui, "No supported GPUs detected.");
+        empty(ui, "No supported GPUs detected.");
     }
     for (index, device) in gpu.devices.iter().enumerate() {
         if !detail && gpu.devices.len() > 1 {

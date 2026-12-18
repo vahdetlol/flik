@@ -59,7 +59,7 @@ pub fn show(
         });
     };
     if net.interfaces.is_empty() {
-        note(ui, "No network interfaces detected.");
+        empty(ui, "No network interfaces detected.");
     } else if detail {
         for nic in &net.interfaces {
             let kind = match nic.kind {
@@ -93,7 +93,7 @@ pub fn show(
         plot(ui, nic);
         traffic(ui, nic, false, prefs.rates_in_bits);
     } else {
-        note(ui, "No active connection.");
+        empty(ui, "No active connection.");
     }
 }
 
@@ -102,7 +102,7 @@ fn traffic(ui: &mut Ui, nic: &NetworkInterface, detail: bool, bits: bool) {
         return;
     };
     if t.download_bytes_per_second.is_none() && t.upload_bytes_per_second.is_none() {
-        note(ui, "Loading rates · waiting for comparable counters…");
+        loading(ui, "Waiting for comparable counters…");
     }
     metrics(
         ui,

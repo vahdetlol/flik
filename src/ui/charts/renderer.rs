@@ -1,8 +1,6 @@
 use super::{Chart, Scale, Series};
 use crate::ui::{components, theme};
-use egui::{
-    Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Response, Stroke, Ui, pos2, vec2,
-};
+use egui::{Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Response, Stroke, Ui, pos2, vec2};
 
 impl Scale {
     fn label(self, value: Option<f32>) -> String {
@@ -15,8 +13,8 @@ impl Scale {
     fn ceiling(self, series: &[Series<'_>], history: &crate::history::History) -> f32 {
         match self {
             Self::Percent => 100.0,
-            Self::Rate { .. } => {
-                let mut peak = 1.0_f32;
+            Self::Rate { bits } => {
+                let mut peak = 0.0_f32;
                 for line in series {
                     for v in history
                         .iter()
@@ -26,9 +24,21 @@ impl Scale {
                         peak = peak.max(v);
                     }
                 }
-                // Round upward to reduce scale changes for small fluctuations.
-                let unit = 10.0_f32.powf(peak.log10().floor());
-                (peak / unit).ceil() * unit
+                // Use the same binary or decimal units as the axis labels.
+                let base = if bits { 1000.0 } else { 1024.0 };
+                let factor = if bits { 8.0 } else { 1.0 };
+                let mut magnitude = (peak * factor * 1.05).clamp(4.0, f32::MAX);
+                let mut unit = 1.0 / factor;
+                while magnitude >= base {
+                    magnitude /= base;
+                    unit *= base;
+                }
+                let decade = 10.0_f32.powf(magnitude.log10().floor());
+                let step = [1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0]
+                    .into_iter()
+                    .find(|step| step * decade >= magnitude)
+                    .unwrap_or(10.0);
+                (step * decade * unit).min(f32::MAX)
             }
         }
     }
@@ -44,10 +54,20 @@ pub(super) fn history(ui: &Ui, rect: Rect, response: Response, chart: &Chart<'_>
     let span = chart.history.window().as_secs_f32();
     let max = chart.scale.ceiling(chart.series, chart.history);
     if grid {
-        plot.min.x += match chart.scale {
-            Scale::Percent => 51.0,
-            Scale::Rate { .. } => 107.0,
-        };
+        let label_width = (0..=4)
+            .map(|tick| {
+                let value = max * (tick as f32 * 0.25);
+                painter
+                    .layout_no_wrap(
+                        axis_label(chart.scale, value),
+                        FontId::monospace(theme::SMALL),
+                        theme::palette().label,
+                    )
+                    .size()
+                    .x
+            })
+            .fold(0.0, f32::max);
+        plot.min.x += label_width + 8.0;
         plot.min.y += 5.0;
         plot.max.y -= 19.0;
         axes(&painter, plot, span, max, chart.scale);
@@ -96,14 +116,24 @@ pub(super) fn history(ui: &Ui, rect: Rect, response: Response, chart: &Chart<'_>
         }
         if let Some(b) = bucket {
             b.append(&mut path);
+            let end = path.last().copied();
             draw(&painter, plot, line, path);
+            if rect.height() >= 70.0
+                && let Some(end) = end
+            {
+                painter.circle_filled(end, 2.8, line.color);
+            }
         }
     }
     if !any_reading {
         painter.text(
             plot.center(),
             Align2::CENTER_CENTER,
-            components::MISSING,
+            if plot.height() >= 40.0 {
+                "No data"
+            } else {
+                components::MISSING
+            },
             FontId::monospace(theme::SMALL),
             theme::palette().muted,
         );
@@ -145,24 +175,39 @@ pub(super) fn history(ui: &Ui, rect: Rect, response: Response, chart: &Chart<'_>
     })
 }
 
+fn axis_label(scale: Scale, value: f32) -> String {
+    match scale {
+        Scale::Percent => format!("{value:.0}%"),
+        Scale::Rate { bits: false } if value < 10.0 && value.fract() != 0.0 => {
+            format!("{value:.2} B/s")
+        }
+        Scale::Rate { .. } => scale.label(Some(value)),
+    }
+}
+
 fn axes(painter: &Painter, plot: Rect, span: f32, max: f32, scale: Scale) {
     let grid = Stroke::new(1.0, theme::palette().track);
     let font = FontId::monospace(theme::SMALL);
-    for i in 0..=4 {
-        let f = i as f32 / 4.0;
+    let divisions = if plot.height() >= 105.0 { 4 } else { 2 };
+    for i in 0..=divisions {
+        let f = i as f32 / divisions as f32;
         let y = plot.bottom() - plot.height() * f;
         painter.hline(plot.x_range(), y, grid);
-        if i % 2 == 0 {
+        if plot.height() >= 50.0 || i == 0 || i == divisions {
             painter.text(
                 pos2(plot.left() - 6.0, y),
                 Align2::RIGHT_CENTER,
-                scale.label(Some(max * f)),
+                axis_label(scale, max * f),
                 font.clone(),
                 theme::palette().muted,
             );
         }
     }
-    let ticks = (plot.width() / 76.0).clamp(1.0, 6.0) as usize;
+    let capacity = (plot.width() / 68.0).clamp(1.0, 8.0) as usize;
+    let ticks = (2..=capacity)
+        .rev()
+        .find(|&n| span as usize % n == 0)
+        .unwrap_or(capacity);
     for i in 0..=ticks {
         let f = i as f32 / ticks as f32;
         let x = plot.right() - plot.width() * f;
@@ -178,9 +223,14 @@ fn axes(painter: &Painter, plot: Rect, span: f32, max: f32, scale: Scale) {
             pos2(x, plot.bottom() + 3.0),
             align,
             if i == 0 {
-                String::from("0s")
+                String::from("Now")
             } else {
-                format!("−{:.0}s", span * f)
+                let seconds = (span * f).round() as u32;
+                if seconds % 60 == 0 {
+                    format!("−{}m", seconds / 60)
+                } else {
+                    format!("−{seconds}s")
+                }
             },
             font.clone(),
             theme::palette().muted,

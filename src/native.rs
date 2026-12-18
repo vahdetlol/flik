@@ -152,6 +152,11 @@ impl View {
         let builder = ViewportBuilder::default()
             .with_title("Flik")
             .with_app_id("flik")
+            .with_icon(egui::IconData {
+                rgba: crate::ui::ICON.to_vec(),
+                width: 64,
+                height: 64,
+            })
             .with_inner_size(size.map(|n| n as f32))
             .with_min_inner_size([480.0, 340.0]);
         let window = Rc::new(egui_winit::create_window(ctx, events, &builder)?);

@@ -70,7 +70,7 @@ pub fn show(ui: &mut Ui, latest: Option<&Update>, prefs: &Preferences, height: f
             ],
         );
     } else {
-        note(ui, "No swap configured.");
+        empty(ui, "No swap configured.");
     }
     for zram in &m.zram {
         section(ui, &format!("zram{}", zram.index));

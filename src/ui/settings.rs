@@ -77,11 +77,28 @@ pub fn show(ui: &mut Ui, prefs: &mut Preferences, store: &mut Store) {
         });
 
     section(ui, "Overview panels");
-    ui.horizontal_wrapped(|ui| {
-        for (page, visible) in PANELS.into_iter().zip(&mut prefs.panels) {
-            ui.checkbox(visible, page.label());
-        }
-    });
+    for (position, index) in prefs.panel_order.into_iter().enumerate() {
+        ui.horizontal(|ui| {
+            for (target, arrow, hint) in [
+                (position.checked_sub(1), "↑", "Move earlier"),
+                (
+                    (position + 1 < PANELS.len()).then_some(position + 1),
+                    "↓",
+                    "Move later",
+                ),
+            ] {
+                if ui
+                    .add_enabled(target.is_some(), egui::Button::new(arrow))
+                    .on_hover_text(hint)
+                    .clicked()
+                    && let Some(target) = target
+                {
+                    prefs.panel_order.swap(position, target);
+                }
+            }
+            ui.checkbox(&mut prefs.panels[index], PANELS[index].label());
+        });
+    }
     ui.checkbox(&mut prefs.show_cores, "Show logical CPUs in Overview");
 
     section(ui, "Sampling and units");
@@ -126,7 +143,12 @@ pub fn show(ui: &mut Ui, prefs: &mut Preferences, store: &mut Store) {
     );
 
     section(ui, "Keyboard shortcuts");
-    metric(ui, "Switch tabs", "Alt + 1–8");
+    metric(ui, "Switch tabs", "Alt + 1–9");
+    metric(ui, "Sensors", "Alt + 9");
+    metric(ui, "Next tab", "Ctrl + Tab");
+    metric(ui, "Previous tab", "Ctrl + Shift + Tab");
+    metric(ui, "Open settings", "Ctrl + ,  or  Alt + 8");
+    metric(ui, "Close process details", "Esc");
     metric(ui, "Pause or resume display", "Ctrl + P");
     metric(ui, "Find a process", "Ctrl + F");
     divider(ui);

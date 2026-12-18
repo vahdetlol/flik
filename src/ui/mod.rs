@@ -9,6 +9,7 @@ mod memory;
 mod navigation;
 mod network;
 mod processes;
+mod sensors;
 mod settings;
 mod theme;
 
@@ -20,7 +21,11 @@ use crate::{
 };
 use navigation::Page;
 
+// rsvg-convert assets/flik.svg | magick png:- -depth 8 rgba:assets/flik.rgba
+pub const ICON: &[u8; 64 * 64 * 4] = include_bytes!("../../assets/flik.rgba");
+
 pub struct App {
+    logo: Option<egui::TextureHandle>,
     config: Config,
     store: Store,
     colors: theme::Palette,
@@ -41,6 +46,7 @@ impl App {
         colors: theme::Palette,
     ) -> Self {
         Self {
+            logo: None,
             config: preferences.sampling(),
             colors,
             store,
@@ -96,9 +102,17 @@ impl App {
             self.processes.focus_search = true;
         }
         let was_paused = self.paused;
-        navigation::toolbar(ui, &mut self.page, &mut self.paused);
+        let logo = self.logo.get_or_insert_with(|| {
+            ctx.load_texture(
+                "Flik",
+                egui::ColorImage::from_rgba_unmultiplied([64, 64], ICON),
+                egui::TextureOptions::LINEAR,
+            )
+        });
+        navigation::toolbar(ui, &mut self.page, &mut self.paused, logo.id());
         if was_paused != self.paused {
-            self.sampler.set_display_active(!self.paused && !self.hidden);
+            self.sampler
+                .set_display_active(!self.paused && !self.hidden);
             self.refresh_display();
         }
         navigation::status(

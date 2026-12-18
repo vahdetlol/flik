@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Flik
+GenericName=System Monitor
+Comment=Monitor system resources, sensors and processes
+Exec=flik
+Icon=flik
+Terminal=false
+Categories=System;Monitor;
+StartupWMClass=flik

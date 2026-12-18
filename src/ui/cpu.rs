@@ -2,16 +2,13 @@ use super::{
     charts::{self, PercentChart, Series},
     components::*,
     navigation::Page,
+    sensors::source_name,
     settings::Preferences,
     theme::*,
 };
 use crate::{
     history::History,
-    model::{
-        Sample,
-        cpu::Cpu,
-        sensors::{SensorSource, Sensors},
-    },
+    model::{cpu::Cpu, sensors::Sensors},
     sampling::Update,
 };
 use egui::{Rect, Ui, vec2};
@@ -90,9 +87,6 @@ pub fn show(ui: &mut Ui, latest: Option<&Update>, prefs: &Preferences, height: f
             logical_cpus(ui, cpu, &update.history, detail);
         }
     }
-    if detail {
-        sensor_list(ui, sensors, prefs.fahrenheit);
-    }
 }
 
 fn logical_cpus(ui: &mut Ui, cpu: &Cpu, history: &History, detail: bool) {
@@ -148,44 +142,5 @@ fn logical_cpus(ui: &mut Ui, cpu: &Cpu, history: &History, detail: bool) {
                 );
             }
         });
-    }
-}
-
-fn source_name(source: &SensorSource) -> String {
-    match &source.label {
-        Some(label) => format!("{label} · {}", source.driver),
-        None => source.driver.clone(),
-    }
-}
-
-fn sensor_list(ui: &mut Ui, reading: Option<&Sample<Sensors>>, fahrenheit: bool) {
-    section(ui, "Hardware sensors");
-    let Some(sensors) = sample(ui, reading) else {
-        return;
-    };
-    if sensors.cpu_temperatures.is_empty() && sensors.fans.is_empty() && sensors.power.is_empty() {
-        note(ui, "No sensor readings available.");
-    }
-    for temp in &sensors.cpu_temperatures {
-        sensor(ui, &temp.source, || temperature(temp.celsius, fahrenheit));
-    }
-    for fan in &sensors.fans {
-        sensor(ui, &fan.source, || format!("{} RPM", fan.rpm));
-    }
-    for power in &sensors.power {
-        sensor(ui, &power.source, || format!("{:.2} W", power.watts));
-    }
-    source_errors(ui, &sensors.errors);
-}
-
-fn sensor(ui: &mut Ui, source: &SensorSource, value: impl FnOnce() -> String) {
-    let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
-    if ui.is_rect_visible(Rect::from_min_size(ui.next_widget_position(), size)) {
-        metric(ui, &source_name(source), value()).on_hover_ui(|ui| {
-            ui.label(&source.path);
-        });
-    } else {
-        ui.allocate_space(size);
-        ui.skip_ahead_auto_ids(2);
     }
 }

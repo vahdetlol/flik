@@ -1,14 +1,14 @@
 use super::{icons, theme::*};
 use crate::{config::Config, sampling::Update};
 use egui::{
-    Align, Align2, FontId, Frame, Key, Layout, Margin, Modifiers, Panel, Response, RichText,
-    Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
+    Align, Align2, FontId, Frame, Key, Layout, Margin, Modifiers, Panel, Response, RichText, Role,
+    Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
 };
 
 pub use crate::config::Page;
 
 impl Page {
-    pub const TABS: [(Self, Key); 8] = [
+    pub const TABS: [(Self, Key); 9] = [
         (Self::Overview, Key::Num1),
         (Self::Cpu, Key::Num2),
         (Self::Memory, Key::Num3),
@@ -16,6 +16,7 @@ impl Page {
         (Self::Disks, Key::Num5),
         (Self::Network, Key::Num6),
         (Self::Processes, Key::Num7),
+        (Self::Sensors, Key::Num9),
         (Self::Settings, Key::Num8),
     ];
 
@@ -28,13 +29,26 @@ impl Page {
             Self::Disks => "Disks",
             Self::Network => "Network",
             Self::Processes => "Processes",
+            Self::Sensors => "Sensors",
             Self::Settings => "Settings",
         }
     }
 }
 
-pub fn toolbar(ui: &mut Ui, page: &mut Page, paused: &mut bool) {
+pub fn toolbar(ui: &mut Ui, page: &mut Page, paused: &mut bool, logo: egui::TextureId) {
     ui.ctx().input_mut(|input| {
+        if input.consume_key(Modifiers::CTRL, Key::Comma) {
+            *page = Page::Settings;
+        }
+        let backward = input.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab);
+        if backward || input.consume_key(Modifiers::CTRL, Key::Tab) {
+            let n = Page::TABS.len();
+            let current = Page::TABS
+                .iter()
+                .position(|(tab, _)| *tab == *page)
+                .unwrap();
+            *page = Page::TABS[(current + if backward { n - 1 } else { 1 }) % n].0;
+        }
         for (tab, key) in Page::TABS {
             if input.consume_key(Modifiers::ALT, key) {
                 *page = tab;
@@ -45,7 +59,11 @@ pub fn toolbar(ui: &mut Ui, page: &mut Page, paused: &mut bool) {
         }
     });
     Panel::top("toolbar")
-        .exact_size(46.0)
+        .exact_size(if ui.available_height() < 440.0 {
+            36.0
+        } else {
+            46.0
+        })
         .frame(
             Frame::new()
                 .fill(palette().bar)
@@ -56,7 +74,7 @@ pub fn toolbar(ui: &mut Ui, page: &mut Page, paused: &mut bool) {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let width = ui.available_width();
                 if width >= 410.0 {
-                    brand(ui, width >= 500.0);
+                    brand(ui, width >= 570.0, logo);
                 }
                 let font = FontId::proportional(BODY);
                 let labels = Page::TABS.map(|(tab, _)| {
@@ -65,18 +83,19 @@ pub fn toolbar(ui: &mut Ui, page: &mut Page, paused: &mut bool) {
                 });
                 let label_space: f32 = labels.iter().map(|g| g.size().x + 20.0).sum();
                 let available = ui.available_width();
-                let full = available >= label_space + 8.0 * 23.0 + 44.0;
+                let tabs = Page::TABS.len() as f32;
+                let full = available >= label_space + tabs * 23.0 + 44.0;
                 let names = available >= label_space + 44.0;
                 let longest = labels.iter().map(|g| g.size().x).fold(0.0, f32::max);
-                let show_active = !names && available >= 8.0 * 32.0 + longest + 43.0;
+                let show_active = !names && available >= tabs * 30.0 + longest + 43.0;
                 let slot = if show_active {
-                    (available - longest - 43.0) / 8.0
+                    (available - longest - 43.0) / tabs
                 } else {
-                    available / 9.0
+                    available / (tabs + 1.0)
                 }
                 .min(38.0);
                 let current = *page;
-                for (index, ((tab, _), label)) in Page::TABS.into_iter().zip(labels).enumerate() {
+                for ((tab, key), label) in Page::TABS.into_iter().zip(labels) {
                     let selected = current == tab;
                     let icon = full || !names;
                     let text = names || (selected && show_active);
@@ -116,7 +135,7 @@ pub fn toolbar(ui: &mut Ui, page: &mut Page, paused: &mut bool) {
                     }
                     if response
                         .on_hover_ui(|ui| {
-                            ui.label(format!("{}   Alt+{}", tab.label(), index + 1));
+                            ui.label(format!("{}   Alt+{}", tab.label(), key.name()));
                         })
                         .clicked()
                     {
@@ -152,26 +171,18 @@ pub fn toolbar(ui: &mut Ui, page: &mut Page, paused: &mut bool) {
         });
 }
 
-fn brand(ui: &mut Ui, wordmark: bool) {
+fn brand(ui: &mut Ui, wordmark: bool, logo: egui::TextureId) {
     let (_, rect) = ui.allocate_space(vec2(if wordmark { 85.0 } else { 40.0 }, 32.0));
-    let start = rect.left_center() + vec2(8.0, 0.0);
-    ui.painter().line(
-        [
-            (0.0, 1.0),
-            (5.0, 1.0),
-            (8.0, -7.0),
-            (12.0, 7.0),
-            (15.0, -2.0),
-            (18.0, 1.0),
-            (22.0, 1.0),
-        ]
-        .map(|(x, y)| start + vec2(x, y))
-        .to_vec(),
-        Stroke::new(2.0, palette().accent),
+    let start = rect.left_center() + vec2(5.0, 0.0);
+    ui.painter().image(
+        logo,
+        egui::Rect::from_center_size(start + vec2(14.0, 0.0), vec2(28.0, 28.0)),
+        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
     );
     if wordmark {
         ui.painter().text(
-            start + vec2(29.0, 0.0),
+            start + vec2(34.0, 0.0),
             Align2::LEFT_CENTER,
             "Flik",
             FontId::proportional(19.0),
@@ -254,14 +265,17 @@ pub fn status(
                                 .color(palette().error),
                         )
                         .on_hover_ui(|ui| {
-                            let names = update.snapshot.errors().map(|(name, _)| name)
+                            let names = update
+                                .snapshot
+                                .errors()
+                                .map(|(name, _)| name)
                                 .collect::<Vec<_>>();
                             ui.label(format!("Could not read {}", names.join(", ")));
                         });
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if width >= 550.0 || (settings_error.is_none() && width >= 390.0) {
+                    if width >= 580.0 {
                         let n = latest.map_or(0, |u| u.history.iter().len());
                         ui.small(format!(
                             "History   {n} / {} samples",
@@ -269,7 +283,7 @@ pub fn status(
                         ));
                         ui.separator();
                     }
-                    if width >= 280.0 {
+                    if width >= 380.0 {
                         ui.small(format!(
                             "Interval   {} s",
                             config.refresh_interval.as_secs_f64()

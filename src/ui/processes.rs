@@ -2,13 +2,12 @@ use super::{components::*, navigation::Page, theme::*};
 use crate::model::{
     Sample,
     processes::{
-        Process, ProcessId, ProcessSignal, ProcessSort, ProcessTreeRow, Processes, UserProcessAction,
+        Process, ProcessId, ProcessSignal, ProcessSort, ProcessTreeRow, Processes,
+        UserProcessAction,
     },
 };
 use crate::{config::Preferences, sampling::Sampler};
-use egui::{
-    Align, Button, Rect, RichText, ScrollArea, Stroke, TextEdit, Ui, pos2, vec2,
-};
+use egui::{Align, Button, Rect, RichText, ScrollArea, Stroke, TextEdit, Ui, pos2, vec2};
 use std::{io, sync::Arc};
 
 #[derive(Default)]
@@ -20,6 +19,7 @@ pub struct View {
     rows: Vec<ProcessTreeRow>,
     rows_valid: bool,
     action: Option<Action>,
+    selected: Option<ProcessId>,
     pub summary: Option<[usize; SUMMARY_LIMIT]>,
 }
 
@@ -134,7 +134,7 @@ impl View {
                     }
                 });
             } else {
-                note(ui, "Sending signal…");
+                loading(ui, "Sending signal…");
             }
         });
         if response.should_close() && (action.request.is_some() || action.result.is_some()) {
@@ -148,10 +148,30 @@ impl View {
         reading: Option<&Sample<Processes>>,
         prefs: &mut Preferences,
     ) {
+        if self.focus_search
+            || (self.selected.is_some()
+                && self.action.is_none()
+                && !egui::Popup::is_any_open(ui.ctx())
+                && ui
+                    .ctx()
+                    .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+        {
+            self.selected = None;
+        }
+        if let Some(id) = self.selected {
+            if ui.available_width() < 800.0 {
+                self.details(ui, reading, id, prefs);
+                return;
+            }
+            egui::Panel::right("process-details")
+                .exact_size((ui.available_width() * 0.34).clamp(310.0, 420.0))
+                .frame(egui::Frame::new().fill(palette().bar).inner_margin(10))
+                .show(ui, |ui| self.details(ui, reading, id, prefs));
+        }
         heading(ui, Page::Processes, "100% CPU = one logical CPU", "");
         let filter_changed = ui
             .horizontal(|ui| {
-                let width = (ui.available_width() - 70.0).clamp(120.0, 380.0);
+                let width = (ui.available_width() - 150.0).clamp(120.0, 380.0);
                 let search = ui.add(
                     TextEdit::singleline(&mut self.query)
                         .id_salt("process-filter")
@@ -169,6 +189,16 @@ impl View {
                     search.request_focus();
                     return true;
                 }
+                ui.menu_button("Columns", |ui| {
+                    ui.small("Name is always visible");
+                    ui.small("Narrow windows hide extra columns.");
+                    for (enabled, col) in prefs.process_columns.iter_mut().zip(&COLUMNS[1..]) {
+                        ui.checkbox(enabled, col.title);
+                    }
+                    if ui.button("Show all").clicked() {
+                        prefs.process_columns.fill(true);
+                    }
+                });
                 search.changed()
             })
             .inner;
@@ -176,28 +206,58 @@ impl View {
             return;
         };
         let previous = (self.filter, prefs.process_tree);
+        let narrow = ui.available_width() < 560.0;
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut prefs.process_tree, "Process tree");
-            for (state, label) in [
+            let states = [
                 (Filter::All, "All"),
                 (Filter::Running, "Running"),
                 (Filter::Sleeping, "Sleeping"),
                 (Filter::Stopped, "Stopped"),
                 (Filter::Zombie, "Zombie"),
-            ] {
-                ui.selectable_value(&mut self.filter, state, label);
+            ];
+            let selected = states
+                .iter()
+                .find(|(state, _)| *state == self.filter)
+                .unwrap()
+                .1;
+            let mut filters = |ui: &mut Ui| {
+                for (state, label) in states {
+                    ui.selectable_value(&mut self.filter, state, label);
+                }
+            };
+            if narrow {
+                egui::ComboBox::from_id_salt("process-state")
+                    .selected_text(selected)
+                    .show_ui(ui, filters);
+            } else {
+                filters(ui);
             }
-            warnings(ui, processes.errors.len(), || {
-                processes
-                    .errors
-                    .iter()
-                    .take(8)
-                    .map(|e| format!("{} ({}): {}", e.source, e.count, e.error))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            });
+            reading_errors(
+                ui,
+                processes.errors.len(),
+                processes.errors.iter().any(|e| denied(&e.error)),
+                || {
+                    processes
+                        .errors
+                        .iter()
+                        .take(8)
+                        .map(|e| format!("{} ({}): {}", e.source, e.count, e.error))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                },
+            );
         });
-        let columns = columns(ui.available_width());
+        let previous_sort = prefs.process_sort_column;
+        if previous_sort > 0 && !prefs.process_columns[previous_sort - 1] {
+            prefs.process_sort_column = 0;
+            prefs.descending = false;
+        }
+        let columns = columns(
+            ui.available_width(),
+            prefs.process_columns,
+            prefs.process_sort_column,
+        );
         let mut order = Order {
             sort: COLUMNS[prefs.process_sort_column].key,
             descending: prefs.descending,
@@ -210,7 +270,10 @@ impl View {
                 .unwrap_or(2);
             prefs.descending = order.descending;
         }
-        let changed = sorted || previous != (self.filter, prefs.process_tree) || filter_changed;
+        let changed = previous_sort != prefs.process_sort_column
+            || sorted
+            || previous != (self.filter, prefs.process_tree)
+            || filter_changed;
         if changed {
             self.invalidate();
         }
@@ -229,7 +292,9 @@ impl View {
                     .map(|(index, _)| ProcessTreeRow { index, depth: 0 }),
             );
             self.rows.sort_unstable_by(|a, b| {
-                order.sort.compare(&entries[a.index], &entries[b.index], order.descending)
+                order
+                    .sort
+                    .compare(&entries[a.index], &entries[b.index], order.descending)
             });
             if prefs.process_tree {
                 self.rows = processes.tree(&self.rows);
@@ -238,12 +303,12 @@ impl View {
         }
         let rows = &self.rows;
         ui.small(format!(
-            "{} of {} processes · select a name for actions",
+            "{} of {} processes · select a name for details",
             rows.len(),
             processes.entries.len()
         ));
         if rows.is_empty() {
-            note(
+            empty(
                 ui,
                 if processes.entries.is_empty() {
                     "No processes reported."
@@ -263,10 +328,122 @@ impl View {
         list.show_rows(ui, height, rows.len(), |ui, range| {
             for &ProcessTreeRow { index, depth } in &rows[range] {
                 let process = &processes.entries[index];
-                row(ui, columns, process, depth, prefs, Some(&mut self.action));
+                row(ui, columns, process, depth, prefs, Some(&mut self.selected));
             }
         });
     }
+
+    fn details(
+        &mut self,
+        ui: &mut Ui,
+        reading: Option<&Sample<Processes>>,
+        id: ProcessId,
+        prefs: &Preferences,
+    ) {
+        ui.horizontal(|ui| {
+            if ui.button("Close").on_hover_text("Esc").clicked() {
+                self.selected = None;
+                ui.ctx().request_repaint();
+            }
+            ui.heading(format!("Process · PID {}", id.pid));
+        });
+        let Some(data) = sample(ui, reading) else {
+            return;
+        };
+        let Some(p) = data.entries.iter().find(|p| p.id == id) else {
+            empty(ui, "Process exited or is no longer visible.");
+            return;
+        };
+        ScrollArea::vertical()
+            .id_salt(("detail", id))
+            .show(ui, |ui| {
+                ui.strong(p.name.as_ref());
+                ui.horizontal_wrapped(|ui| {
+                    for (signal, label) in SIGNALS {
+                        if ui.button(label).clicked() {
+                            self.action = Some(Action::new(p, signal));
+                        }
+                    }
+                });
+                section(ui, "Identity");
+                metric(ui, "Parent PID", p.ppid.to_string());
+                metric(ui, "User", username(p));
+                metric(
+                    ui,
+                    "State",
+                    match p.state {
+                        'R' => "Running".into(),
+                        'S' => "Sleeping".into(),
+                        'D' => "Uninterruptible sleep".into(),
+                        'I' => "Idle".into(),
+                        'T' => "Stopped".into(),
+                        't' => "Tracing stop".into(),
+                        'Z' => "Zombie".into(),
+                        other => other.to_string(),
+                    },
+                );
+                metric(
+                    ui,
+                    "Uptime",
+                    optional(p.uptime, |d| {
+                        let s = d.as_secs();
+                        format!("{}h {:02}m {:02}s", s / 3600, s / 60 % 60, s % 60)
+                    }),
+                );
+                section(ui, "Resources");
+                metrics(
+                    ui,
+                    [
+                        ("CPU", percent(p.cpu_percent)),
+                        ("CPU average", percent(p.cpu_average_percent)),
+                        ("System share", percent(p.cpu_total_percent)),
+                        ("Threads", p.threads.to_string()),
+                        ("Priority", p.priority.to_string()),
+                        ("Nice", p.nice.to_string()),
+                        ("Resident", optional(p.rss_bytes, bytes)),
+                        ("RAM share", percent(p.ram_percent)),
+                        ("Virtual", bytes(p.virtual_memory_bytes)),
+                    ],
+                );
+                section(ui, "Storage I/O");
+                if let Some(io) = &p.io {
+                    metric(
+                        ui,
+                        "Read",
+                        rate(io.read_bytes_per_second, prefs.rates_in_bits),
+                    );
+                    metric(
+                        ui,
+                        "Write",
+                        rate(io.write_bytes_per_second, prefs.rates_in_bits),
+                    );
+                    metric(ui, "Total read", bytes(io.read_bytes));
+                    metric(ui, "Total written", bytes(io.write_bytes));
+                } else {
+                    empty(ui, "No I/O counters available.");
+                }
+                section(ui, "Command line");
+                if let Some(cmd) = p.command_line.as_deref().filter(|cmd| !cmd.is_empty()) {
+                    ui.add(
+                        egui::Label::new(RichText::new(cmd).monospace())
+                            .wrap()
+                            .selectable(true),
+                    );
+                    if p.command_line_truncated {
+                        note(ui, "Command line truncated.");
+                    }
+                } else {
+                    empty(ui, "No command line available.");
+                }
+            });
+    }
+}
+
+fn username(p: &Process) -> String {
+    p.user
+        .as_deref()
+        .map(str::to_owned)
+        .unwrap_or_else(|| optional(p.uid, |uid| uid.to_string()))
 }
 
 pub(super) const SUMMARY_LIMIT: usize = 16;
@@ -285,10 +462,10 @@ pub fn summary(
         return;
     };
     if processes.entries.is_empty() {
-        note(ui, "No processes reported.");
+        empty(ui, "No processes reported.");
         return;
     }
-    let columns = columns(ui.available_width());
+    let columns = columns(ui.available_width(), [true; 7], 2);
     header(ui, columns, None);
     let step = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
     let count = ((bottom - ui.next_widget_position().y) / step)
@@ -375,30 +552,37 @@ const COLUMNS: [Column; 8] = [
     },
 ];
 
-fn columns(width: f32) -> &'static [Column] {
-    let count = if width >= 900.0 {
-        8
-    } else if width >= 610.0 {
-        6
-    } else {
-        4
-    };
-    &COLUMNS[..count]
-}
-
-fn layout(ui: &mut Ui, columns: &[Column], height: f32) -> [Rect; 8] {
-    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+// Keep column indices stable when intermediate fields are hidden.
+// Reserve space for the sort key first, then fit enabled fields in table order.
+fn columns(width: f32, enabled: [bool; 7], sort: usize) -> [f32; 8] {
     let mut weights = [0.0; 8];
-    for (weight, column) in weights.iter_mut().zip(columns) {
-        *weight = column.width;
+    weights[0] = COLUMNS[0].width;
+    let mut remaining = width - 155.0;
+    for i in std::iter::once(sort).chain(1..COLUMNS.len()) {
+        if i == 0 || !enabled[i - 1] || weights[i] > 0.0 {
+            continue;
+        }
+        let cost = COLUMNS[i].width * 86.0 + GAP;
+        if remaining >= cost || i == sort {
+            weights[i] = COLUMNS[i].width;
+            remaining -= cost;
+        }
     }
-    cells(rect, weights)
+    weights
 }
 
-fn header(ui: &mut Ui, columns: &[Column], mut order: Option<&mut Order>) -> bool {
+fn layout(ui: &mut Ui, columns: [f32; 8], height: f32) -> [Rect; 8] {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+    cells(rect, columns)
+}
+
+fn header(ui: &mut Ui, columns: [f32; 8], mut order: Option<&mut Order>) -> bool {
     let rects = layout(ui, columns, 24.0);
     let mut changed = false;
-    for (col, rect) in columns.iter().zip(rects) {
+    for (col, rect) in COLUMNS.iter().zip(rects) {
+        if rect.width() <= 0.0 {
+            continue;
+        }
         let Some(order) = order.as_deref_mut() else {
             let align = if col.key == ProcessSort::Name {
                 Align::LEFT
@@ -457,19 +641,22 @@ fn header(ui: &mut Ui, columns: &[Column], mut order: Option<&mut Order>) -> boo
 
 fn row(
     ui: &mut Ui,
-    columns: &[Column],
+    columns: [f32; 8],
     p: &Process,
     depth: usize,
     prefs: &Preferences,
-    actions: Option<&mut Option<Action>>,
+    selection: Option<&mut Option<ProcessId>>,
 ) {
     let height = ui.spacing().interact_size.y;
     let rects = layout(ui, columns, height);
-    let row = rects[0].union(rects[columns.len() - 1]);
+    let row = rects[0].union(*rects.iter().rfind(|r| r.width() > 0.0).unwrap_or(&rects[0]));
     if !ui.is_rect_visible(row) {
         return;
     }
-    if ui.rect_contains_pointer(row) {
+    if selection.as_deref() == Some(&Some(p.id)) {
+        ui.painter()
+            .rect_filled(row.expand2(vec2(3.0, 1.0)), 2, palette().selected);
+    } else if ui.rect_contains_pointer(row) {
         ui.painter()
             .rect_filled(row.expand2(vec2(3.0, 1.0)), 2, palette().track);
     }
@@ -488,10 +675,15 @@ fn row(
         .as_deref()
         .filter(|s| prefs.process_commands && !s.is_empty())
         .unwrap_or(p.name.as_ref());
-    let title = if let Some(actions) = actions {
-        // Bind popup identity to the process even if sorting changes while open.
-        let id = ui.make_persistent_id(("actions", p.id));
-        let title = ui.interact(name, id, egui::Sense::click());
+    let title = if let Some(selected) = selection {
+        let id = ui.make_persistent_id(("process", p.id));
+        let title = ui
+            .interact(name, id, egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if title.clicked() {
+            *selected = Some(p.id);
+            ui.ctx().request_repaint();
+        }
         let mut area = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(name)
@@ -504,15 +696,6 @@ fn row(
                 .sense(egui::Sense::hover())
                 .selectable(false),
         );
-        egui::Popup::menu(&title).show(|ui| {
-            ui.small(format!("PID {} · {}", p.id.pid, p.name));
-            for (signal, label) in SIGNALS {
-                if ui.button(label).clicked() {
-                    *actions = Some(Action::new(p, signal));
-                    ui.close();
-                }
-            }
-        });
         title
     } else {
         cell(ui, name, RichText::new(display_name), Align::LEFT)
@@ -523,24 +706,27 @@ fn row(
             ui.label(cmd);
         }
     });
-    number(ui, pid, p.id.pid.to_string());
-    number(ui, cpu, percent(p.cpu_percent));
-    number(ui, rss, optional(p.rss_bytes, bytes));
-    if columns.len() >= 6 {
-        let username = p
-            .user
-            .as_deref()
-            .map(str::to_owned)
-            .unwrap_or_else(|| optional(p.uid, |uid| uid.to_string()));
+    if pid.width() > 0.0 {
+        number(ui, pid, p.id.pid.to_string());
+    }
+    if cpu.width() > 0.0 {
+        number(ui, cpu, percent(p.cpu_percent));
+    }
+    if rss.width() > 0.0 {
+        number(ui, rss, optional(p.rss_bytes, bytes));
+    }
+    if user.width() > 0.0 {
         cell(
             ui,
             user,
-            RichText::new(username).color(palette().label),
+            RichText::new(username(p)).color(palette().label),
             Align::RIGHT,
         );
+    }
+    if threads.width() > 0.0 {
         number(ui, threads, p.threads.to_string());
     }
-    if columns.len() == 8 {
+    if read.width() > 0.0 {
         number(
             ui,
             read,
@@ -549,6 +735,8 @@ fn row(
                 prefs.rates_in_bits,
             ),
         );
+    }
+    if write.width() > 0.0 {
         number(
             ui,
             write,

@@ -67,6 +67,15 @@ pub fn page(p: &Painter, center: Pos2, page: Page, color: Color32) {
                 line(6.0, y, 14.5, y);
             }
         }
+        Page::Sensors => {
+            line(6.0, 10.0, 6.0, 3.0);
+            line(6.0, 3.0, 9.0, 3.0);
+            line(9.0, 3.0, 9.0, 10.0);
+            p.circle_filled(at(7.5, 11.5), 3.0, color);
+            for y in [3.0, 6.0, 9.0] {
+                line(11.5, y, 13.5, y);
+            }
+        }
         Page::Settings => {
             for (x, y) in [(5.0, 4.5), (11.0, 11.5)] {
                 line(1.0, y, x - 2.0, y);
