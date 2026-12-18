@@ -105,9 +105,20 @@ impl Painter {
                 clip: job.clip_rect,
                 damage: &self.damage,
             };
-            for indices in mesh.indices.chunks_exact(3) {
-                let vertices = [0, 1, 2].map(|i| mesh.vertices[indices[i] as usize]);
-                target.triangle(vertices, texture);
+            let mut indices = mesh.indices.as_slice();
+            while let [a, b, c, rest @ ..] = indices {
+                let vertices = [*a, *b, *c].map(|i| mesh.vertices[i as usize]);
+                // egui emits two triangles per glyph with a shared diagonal.
+                if let [x, y, d, tail @ ..] = rest
+                    && x == c
+                    && y == b
+                    && target.glyph(vertices, mesh.vertices[*d as usize], texture)
+                {
+                    indices = tail;
+                } else {
+                    target.triangle(vertices, texture);
+                    indices = rest;
+                }
             }
         }
         &self.damage.rects
@@ -143,6 +154,76 @@ fn edge(a: Vertex, b: Vertex, y: f32) -> Vertex {
 }
 
 impl Target<'_> {
+    // For unscaled, pixel-aligned text, a row of the font atlas maps
+    // directly to a row on screen. Other quads keep bilinear filtering.
+    fn glyph(&mut self, [a, b, c]: [Vertex; 3], d: Vertex, texture: &ColorImage) -> bool {
+        if a.uv == d.uv
+            || b.pos != egui::pos2(d.pos.x, a.pos.y)
+            || c.pos != egui::pos2(a.pos.x, d.pos.y)
+            || b.uv != egui::pos2(d.uv.x, a.uv.y)
+            || c.uv != egui::pos2(a.uv.x, d.uv.y)
+            || a.color != b.color
+            || a.color != c.color
+            || a.color != d.color
+        {
+            return false;
+        }
+        let size = egui::vec2(texture.width() as f32, texture.height() as f32);
+        let uv = a.uv.to_vec2() * size;
+        let uv_end = d.uv.to_vec2() * size;
+        let origin = a.pos.round();
+        let end = d.pos.round();
+        let texel = uv.round();
+        let extent = end - origin;
+        if extent.x <= 0.0
+            || extent.y <= 0.0
+            || (origin - a.pos).abs().max_elem() > 0.001
+            || (end - d.pos).abs().max_elem() > 0.001
+            || (texel - uv).abs().max_elem() > 0.001
+            || (texel + extent - uv_end).abs().max_elem() > 0.001
+            || texel.min_elem() < 0.0
+            || (texel + extent - size).max_elem() > 0.0
+        {
+            return false;
+        }
+        let min = origin.max(self.clip.min);
+        let max = end.min(self.clip.max);
+        if min.x >= max.x || min.y >= max.y {
+            return true;
+        }
+        let start = min.y as usize;
+        let stop = max.y as usize;
+        for band in start / TILE..stop.div_ceil(TILE) {
+            for rect in self.damage.band(band) {
+                let x0 = (min.x as usize).max(rect.x as usize);
+                let x1 = (max.x as usize).min((rect.x + rect.width.get()) as usize);
+                if x0 >= x1 {
+                    continue;
+                }
+                let u = (texel.x + (x0 as f32 - origin.x)) as usize;
+                for y in start.max(band * TILE)..stop.min((band + 1) * TILE) {
+                    let v = (texel.y + (y as f32 - origin.y)) as usize;
+                    let src = v * texture.width() + u;
+                    let dst = y * self.width + x0;
+                    let row = &texture.pixels[src..src + (x1 - x0)];
+                    for (pixel, &mask) in self.pixels[dst..dst + (x1 - x0)].iter_mut().zip(row) {
+                        if mask != Color32::TRANSPARENT {
+                            blend(
+                                pixel,
+                                if mask == Color32::WHITE {
+                                    a.color
+                                } else {
+                                    a.color * mask
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
     fn triangle(&mut self, mut vertices: [Vertex; 3], texture: &ColorImage) {
         let [a, b, c] = vertices;
         let min = a.pos.min(b.pos).min(c.pos).max(self.clip.min);
@@ -183,8 +264,14 @@ impl Target<'_> {
                     }
                     let row = y * self.width;
                     let span = &mut self.pixels[row + x0..row + x1];
-                    if !textured && left.color == right.color && left.color.a() == 255 {
-                        span.fill(rgb(left.color));
+                    if !textured && left.color == right.color {
+                        if left.color.a() == 255 {
+                            span.fill(rgb(left.color));
+                        } else if left.color != Color32::TRANSPARENT {
+                            for pixel in span {
+                                blend(pixel, left.color);
+                            }
+                        }
                         continue;
                     }
                     let step = (right.pos.x - left.pos.x).recip();
