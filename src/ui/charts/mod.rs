@@ -2,7 +2,7 @@
 mod renderer;
 
 use crate::history::{History, Point};
-use eframe::egui::{Color32, Rect, Response, Sense, Ui, vec2};
+use egui::{Color32, Rect, Response, Sense, Ui, vec2};
 
 pub struct Series<'a> {
     pub name: &'a str,

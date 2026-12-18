@@ -3,7 +3,7 @@ use crate::model::{
     Sample,
     disk::{Disk, Filesystem, Medium},
 };
-use eframe::egui::{Align, RichText, Ui, vec2};
+use egui::{Align, RichText, Ui, vec2};
 
 pub fn show(
     ui: &mut Ui,

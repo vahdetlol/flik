@@ -1,7 +1,7 @@
 use super::{icons, theme::*};
 use crate::{config::Config, sampling::Update};
-use eframe::egui::{
-    self, Align, Align2, FontId, Frame, Key, Layout, Margin, Modifiers, Panel, Response, RichText,
+use egui::{
+    Align, Align2, FontId, Frame, Key, Layout, Margin, Modifiers, Panel, Response, RichText,
     Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
 };
 

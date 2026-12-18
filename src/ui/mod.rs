@@ -18,7 +18,6 @@ use crate::{
     config::{Config, Store},
     sampling::{Sampler, Update},
 };
-use eframe::egui;
 use navigation::Page;
 
 pub struct App {
@@ -60,28 +59,19 @@ impl App {
             self.processes.invalidate();
         }
     }
-}
 
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
+        self.sampler.set_display_active(!hidden && !self.paused);
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.store.poll();
-        // eframe can run logic alone while minimized or fully occluded.
-        // Unknown visibility (e.g. some Wayland compositors) stays live.
-        let hidden = ctx.input(|i| i.viewport().visible() == Some(false));
-        if self.hidden != hidden {
-            self.hidden = hidden;
-            self.sampler.set_display_active(!hidden && !self.paused);
-        }
-        if hidden {
-            return;
-        }
+        let ctx = ui.ctx();
         if theme::resolve(ctx, &self.preferences) != self.colors {
             self.colors = theme::install_theme(ctx, &self.preferences);
         }
         self.refresh_display();
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let previous = self.preferences;
         // Wayland does not expose the window position or inner_rect.
         if let Some(size) = ui.ctx().input(|i| {

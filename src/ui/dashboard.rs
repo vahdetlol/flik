@@ -8,7 +8,7 @@ use super::{
     theme::*,
 };
 use crate::sampling::Update;
-use eframe::egui::{CentralPanel, Frame, Margin, ScrollArea, Stroke, Ui};
+use egui::{CentralPanel, Frame, Margin, ScrollArea, Stroke, Ui};
 
 pub(super) fn show(ui: &mut Ui, app: &mut App) {
     let pad = if ui.available_width() < 620.0 { 10 } else { 18 };

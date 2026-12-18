@@ -1,6 +1,6 @@
 use super::{Chart, Scale, Series};
 use crate::ui::{components, theme};
-use eframe::egui::{
+use egui::{
     Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Response, Stroke, Ui, pos2, vec2,
 };
 

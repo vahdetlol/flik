@@ -1,6 +1,6 @@
 use super::{charts, icons, navigation::Page, theme::*};
 use crate::model::{Sample, SampleError};
-use eframe::egui::{
+use egui::{
     Align, Color32, Label, Layout, Rect, Response, RichText, Stroke, Ui, UiBuilder, pos2, vec2,
 };
 

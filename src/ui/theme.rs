@@ -1,5 +1,5 @@
 use crate::config::{Preferences, Theme};
-use eframe::egui::{self, Color32, FontId, Stroke, TextStyle, vec2};
+use egui::{Color32, FontId, Stroke, TextStyle, vec2};
 use std::cell::Cell;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

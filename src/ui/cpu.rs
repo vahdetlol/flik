@@ -14,7 +14,7 @@ use crate::{
     },
     sampling::Update,
 };
-use eframe::egui::{Rect, Ui, vec2};
+use egui::{Rect, Ui, vec2};
 
 pub fn show(ui: &mut Ui, latest: Option<&Update>, prefs: &Preferences, height: f32, detail: bool) {
     let reading = latest.map(|u| &u.snapshot.cpu);

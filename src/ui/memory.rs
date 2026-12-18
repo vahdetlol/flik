@@ -2,7 +2,7 @@ use super::{
     charts::PercentChart, components::*, navigation::Page, settings::Preferences, theme::*,
 };
 use crate::sampling::Update;
-use eframe::egui::Ui;
+use egui::Ui;
 
 pub fn show(ui: &mut Ui, latest: Option<&Update>, prefs: &Preferences, height: f32, detail: bool) {
     let reading = latest.map(|u| &u.snapshot.memory);

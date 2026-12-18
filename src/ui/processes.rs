@@ -6,8 +6,8 @@ use crate::model::{
     },
 };
 use crate::{config::Preferences, sampling::Sampler};
-use eframe::egui::{
-    self, Align, Button, Rect, RichText, ScrollArea, Stroke, TextEdit, Ui, pos2, vec2,
+use egui::{
+    Align, Button, Rect, RichText, ScrollArea, Stroke, TextEdit, Ui, pos2, vec2,
 };
 use std::{io, sync::Arc};
 

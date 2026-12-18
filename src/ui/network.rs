@@ -5,7 +5,7 @@ use super::{
     theme::*,
 };
 use crate::model::network::{NetworkInterface, NetworkKind};
-use eframe::egui::Ui;
+use egui::Ui;
 
 pub fn show(
     ui: &mut Ui,

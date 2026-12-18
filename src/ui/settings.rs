@@ -1,7 +1,7 @@
 use super::{components::*, navigation::Page, theme::*};
 pub use crate::config::Preferences;
 use crate::config::{Store, Theme};
-use eframe::egui::{self, ComboBox, DragValue, Ui};
+use egui::{ComboBox, DragValue, Ui};
 
 pub const PANELS: [Page; 6] = [
     Page::Cpu,

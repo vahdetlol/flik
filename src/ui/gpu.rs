@@ -5,7 +5,7 @@ use super::{
     theme::*,
 };
 use crate::model::gpu::{GpuDevice, GpuDriver, GpuStatus};
-use eframe::egui::Ui;
+use egui::Ui;
 
 pub fn show(
     ui: &mut Ui,

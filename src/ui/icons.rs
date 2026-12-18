@@ -1,9 +1,9 @@
 use super::navigation::Page;
-use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, vec2};
+use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, vec2};
 
 /// All navigation symbols share a 16 pt canvas. No icon font or texture lookup.
 pub fn page(p: &Painter, center: Pos2, page: Page, color: Color32) {
-    let at = |x, y| center + vec2(x - 8.0, y - 8.0);
+    let at = |x: f32, y: f32| center + vec2(x - 8.0, y - 8.0);
     let pen = Stroke::new(1.4, color);
     let line = |x, y, x2, y2| {
         p.line_segment([at(x, y), at(x2, y2)], pen);
