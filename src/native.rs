@@ -7,15 +7,17 @@ use crate::ui::App;
 use egui::{Context, ViewportBuilder, ViewportId};
 use egui_winit::winit::{
     application::ApplicationHandler,
-    event::{StartCause, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle},
+    dpi::{PhysicalPosition, PhysicalSize},
+    event::{KeyEvent, StartCause, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop, OwnedDisplayHandle},
+    platform::wayland::ActiveEventLoopExtWayland,
     window::{Window, WindowId},
 };
 use std::{
     error::Error,
     num::NonZeroU32,
     rc::Rc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -44,6 +46,7 @@ struct Desktop {
 impl ApplicationHandler for Desktop {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.view.is_none() {
+            events.listen_device_events(DeviceEvents::Never);
             match View::new(events, &self.ctx, self.size) {
                 Ok(view) => self.view = Some(view),
                 Err(error) => {
@@ -63,9 +66,9 @@ impl ApplicationHandler for Desktop {
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, (): ()) {
+    fn user_event(&mut self, events: &ActiveEventLoop, (): ()) {
         if let Some(view) = &mut self.view {
-            view.request_redraw();
+            view.schedule(events);
         }
     }
 
@@ -73,6 +76,24 @@ impl ApplicationHandler for Desktop {
         let Some(view) = &mut self.view else { return };
         if view.window.id() != id {
             return;
+        }
+        match event {
+            WindowEvent::Moved(_) => return,
+            WindowEvent::Resized(size) if view.drawn_size == Some(size) => return,
+            WindowEvent::CursorMoved { position, .. } => {
+                if view.cursor.replace(position) == Some(position) {
+                    return;
+                }
+                // Keep the latest position between button, wheel and key events.
+                let pending = &mut view.input.egui_input_mut().events;
+                if matches!(pending.last(), Some(egui::Event::PointerMoved(_))) {
+                    pending.pop();
+                }
+            }
+            WindowEvent::CursorLeft { .. } | WindowEvent::ScaleFactorChanged { .. } => {
+                view.cursor = None;
+            }
+            _ => {}
         }
         let response = view.input.on_window_event(&view.window, &event);
         match event {
@@ -82,6 +103,7 @@ impl ApplicationHandler for Desktop {
                 self.app.set_hidden(hidden);
                 if hidden {
                     view.surface = None;
+                    view.drawn_size = None;
                     view.painter.forget_surface();
                     view.redraw_requested = false;
                     events.set_control_flow(ControlFlow::Wait);
@@ -97,7 +119,14 @@ impl ApplicationHandler for Desktop {
                     events.exit();
                 }
             }
-            _ if response.repaint => view.request_redraw(),
+            WindowEvent::MouseInput { .. }
+            | WindowEvent::KeyboardInput {
+                event: KeyEvent { repeat: false, .. },
+                ..
+            } => {
+                view.request_redraw();
+            }
+            _ if response.repaint => view.schedule(events),
             _ => {}
         }
     }
@@ -112,6 +141,10 @@ struct View {
     painter: raster::Painter,
     occluded: bool,
     redraw_requested: bool,
+    next_frame: Instant,
+    unchanged_frames: u8,
+    drawn_size: Option<PhysicalSize<u32>>,
+    cursor: Option<PhysicalPosition<f64>>,
 }
 
 impl View {
@@ -140,6 +173,10 @@ impl View {
             painter: raster::Painter::default(),
             occluded: false,
             redraw_requested: true,
+            next_frame: Instant::now(),
+            unchanged_frames: 0,
+            drawn_size: None,
+            cursor: None,
         })
     }
 
@@ -150,12 +187,43 @@ impl View {
         }
     }
 
+    fn schedule(&mut self, events: &ActiveEventLoop) {
+        if self.occluded || self.redraw_requested {
+            return;
+        }
+        if Instant::now() >= self.next_frame {
+            self.request_redraw();
+        } else {
+            events.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+        }
+    }
+
     fn draw(&mut self, events: &ActiveEventLoop, ctx: &Context, app: &mut App) -> Result<()> {
         let requested = std::mem::take(&mut self.redraw_requested);
         let size = self.window.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
             return Ok(());
         };
+        if !requested {
+            // The compositor can send redraws independently of our own timer.
+            if self.drawn_size == Some(size) {
+                if !events.is_wayland()
+                    && let Some(surface) = self.surface.as_mut()
+                {
+                    // X11 Expose needs the retained pixels, no egui layout.
+                    let buffer = surface.buffer_mut()?;
+                    if buffer.age() == 1 {
+                        buffer.present()?;
+                    }
+                }
+                return Ok(());
+            }
+            if Instant::now() < self.next_frame {
+                self.schedule(events);
+                return Ok(());
+            }
+        }
+        let started = Instant::now();
         let info = self
             .input
             .egui_input_mut()
@@ -164,6 +232,7 @@ impl View {
             .or_default();
         egui_winit::update_viewport_info(info, ctx, &self.window, false);
         let input = self.input.take_egui_input(&self.window);
+        let has_input = !input.events.is_empty();
         let mut output = ctx.run_ui(input, |ui| app.ui(ui));
         self.input
             .handle_platform_output(&self.window, output.platform_output);
@@ -206,7 +275,7 @@ impl View {
             &mut meshes,
             &mut output.textures_delta,
         );
-        if changed || !requested {
+        if changed {
             let surface = self.surface.as_mut().unwrap();
             surface.resize(w, h)?;
             let mut buffer = surface.buffer_mut()?;
@@ -215,14 +284,27 @@ impl View {
                 .painter
                 .paint(&mut buffer, size.width as usize, meshes, age);
             self.window.pre_present_notify();
-            if !requested && age == 1 {
-                buffer.present()?;
-            } else {
-                buffer.present_with_damage(damage)?;
-            }
+            buffer.present_with_damage(damage)?;
         }
         self.painter.free(output.textures_delta);
-        events.set_control_flow(repaint.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+        self.drawn_size = Some(size);
+        // A slow frame must not consume its own wait interval. Leave extra
+        // idle time during expensive resizes without blocking input delivery.
+        let finished = Instant::now();
+        let rest =
+            ((finished - started) * 4).clamp(Duration::from_millis(33), Duration::from_millis(100));
+        self.next_frame = finished + rest;
+        // Back off only automatic repaints that keep producing the same image.
+        // Incoming samples and input use next_frame directly, bypassing this delay.
+        self.unchanged_frames = if changed || has_input {
+            0
+        } else {
+            (self.unchanged_frames + 1).min(5)
+        };
+        let idle = Duration::from_millis(30 << self.unchanged_frames.saturating_sub(1));
+        events.set_control_flow(repaint.map_or(ControlFlow::Wait, |t| {
+            ControlFlow::WaitUntil(t.max(self.next_frame).max(finished + idle))
+        }));
         Ok(())
     }
 }
