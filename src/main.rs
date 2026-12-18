@@ -42,3 +42,6 @@ fn main() -> eframe::Result {
         )
     })
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod validation;
