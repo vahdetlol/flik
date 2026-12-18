@@ -91,6 +91,26 @@ pub(super) fn discover(errors: &mut Vec<String>) -> io::Result<Vec<Adapter>> {
     Ok(adapters)
 }
 
+pub(in crate::collectors) fn power_status(path: &Path) -> io::Result<GpuStatus> {
+    match fs::read_to_string(path.join("power/runtime_status")) {
+        Ok(status) => match status.trim() {
+            "active" => return Ok(GpuStatus::Active),
+            "suspended" => return Ok(GpuStatus::Suspended),
+            "suspending" | "resuming" => return Ok(GpuStatus::Transitioning),
+            "unsupported" => {}
+            other => return Err(io::Error::other(format!("runtime_status: {other}"))),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    // Some kernels lack runtime PM. Only poll a confirmed D0 device.
+    match fs::read_to_string(path.join("power_state"))?.trim() {
+        "D0" => Ok(GpuStatus::Active),
+        "D1" | "D2" | "D3hot" | "D3cold" => Ok(GpuStatus::Suspended),
+        _ => Ok(GpuStatus::Unknown),
+    }
+}
+
 impl Adapter {
     pub fn sample_status(&self, errors: &mut Vec<String>) -> GpuStatus {
         self.status().unwrap_or_else(|error| {
@@ -100,23 +120,7 @@ impl Adapter {
     }
 
     pub fn status(&self) -> io::Result<GpuStatus> {
-        match fs::read_to_string(self.path.join("power/runtime_status")) {
-            Ok(status) => match status.trim() {
-                "active" => return Ok(GpuStatus::Active),
-                "suspended" => return Ok(GpuStatus::Suspended),
-                "suspending" | "resuming" => return Ok(GpuStatus::Transitioning),
-                "unsupported" => {}
-                other => return Err(io::Error::other(format!("runtime_status: {other}"))),
-            },
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
-        // Some kernels lack runtime PM. Only poll a confirmed D0 device.
-        match fs::read_to_string(self.path.join("power_state"))?.trim() {
-            "D0" => Ok(GpuStatus::Active),
-            "D1" | "D2" | "D3hot" | "D3cold" => Ok(GpuStatus::Suspended),
-            _ => Ok(GpuStatus::Unknown),
-        }
+        power_status(&self.path)
     }
 
     pub fn name(&self) -> String {

@@ -93,6 +93,28 @@ struct Scan {
     buffer: String,
 }
 
+#[cfg(target_os = "linux")]
+fn can_poll_hwmon(dir: &Path, name: Option<&str>) -> bool {
+    use crate::model::gpu::GpuStatus;
+
+    let is_gpu = |name: &str| {
+        matches!(
+            name.split('_').next(),
+            Some("amdgpu" | "i915" | "xe" | "nvidia" | "nouveau" | "radeon")
+        )
+    };
+    let device = dir.join("device");
+    if !name.is_some_and(is_gpu)
+        && !fs::read_link(device.join("driver"))
+            .ok()
+            .and_then(|path| path.file_name()?.to_str().map(is_gpu))
+            .unwrap_or(false)
+    {
+        return true;
+    }
+    matches!(super::gpu::power_status(&device), Ok(GpuStatus::Active))
+}
+
 impl Scan {
     fn hwmon(&mut self, root: &Path, sampled_at: Instant) {
         // hwmon indices may be reused. Include the backing device in the
@@ -106,12 +128,10 @@ impl Scan {
             }
         };
         let mut driver = self.text(&dir.join("name"));
-        // The generic fan and power walk must not undo the GPU collector's
-        // runtime-PM guard. Only skip a device explicitly reported asleep.
-        if matches!(driver.as_deref(), Some("amdgpu" | "i915" | "xe" | "nvidia"))
-            && fs::read_to_string(dir.join("device/power/runtime_status"))
-                .is_ok_and(|s| matches!(s.trim(), "suspended" | "suspending" | "resuming"))
-        {
+        // hwmon may expose a different name from the bound PCI driver.
+        // Never read a GPU channel unless the same PM check as DRM succeeds.
+        #[cfg(target_os = "linux")]
+        if !can_poll_hwmon(&dir, driver.as_deref()) {
             return;
         }
         let mut files = self.entries(&dir);
@@ -380,5 +400,38 @@ fn cpu_zone(name: &str) -> Option<CpuTemperatureKind> {
             Some(Cpu)
         }
         _ => None,
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::can_poll_hwmon;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn gpu_hwmon_requires_confirmed_active_device() {
+        let dir = std::env::temp_dir().join(format!("flik-hwmon-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let device = dir.join("device");
+        fs::create_dir_all(device.join("power")).unwrap();
+        assert!(can_poll_hwmon(&dir, Some("k10temp")));
+        assert!(!can_poll_hwmon(&dir, Some("xe_gt0")));
+
+        symlink("/sys/bus/pci/drivers/amdgpu", device.join("driver")).unwrap();
+        let status = device.join("power/runtime_status");
+        let state = device.join("power_state");
+        fs::write(&state, "D0").unwrap();
+        for value in ["suspended", "suspending", "resuming", "error"] {
+            fs::write(&status, value).unwrap();
+            assert!(!can_poll_hwmon(&dir, Some("amdgpu")));
+            assert!(!can_poll_hwmon(&dir, Some("alias")));
+        }
+        fs::write(&status, "active").unwrap();
+        assert!(can_poll_hwmon(&dir, Some("amdgpu")));
+        fs::write(&status, "unsupported").unwrap();
+        assert!(can_poll_hwmon(&dir, Some("amdgpu")));
+        fs::write(&state, "D3cold").unwrap();
+        assert!(!can_poll_hwmon(&dir, Some("amdgpu")));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

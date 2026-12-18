@@ -10,6 +10,8 @@ mod fdinfo;
 mod nvml;
 #[cfg(target_os = "linux")]
 mod sysfs;
+#[cfg(target_os = "linux")]
+pub(super) use sysfs::power_status;
 
 #[cfg(target_os = "linux")]
 use crate::model::gpu::{GpuDevice, GpuDriver, GpuKind, GpuStatus};
