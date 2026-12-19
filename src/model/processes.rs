@@ -133,9 +133,7 @@ impl ProcessSort {
             Self::User => optional(x.user.as_deref(), y.user.as_deref(), descending),
             Self::Uid => optional(x.uid, y.uid, descending),
             Self::Cpu => optional(x.cpu_percent, y.cpu_percent, descending),
-            Self::AverageCpu => {
-                optional(x.cpu_average_percent, y.cpu_average_percent, descending)
-            }
+            Self::AverageCpu => optional(x.cpu_average_percent, y.cpu_average_percent, descending),
             Self::Rss => optional(x.rss_bytes, y.rss_bytes, descending),
             Self::VirtualMemory => x.virtual_memory_bytes.cmp(&y.virtual_memory_bytes),
             Self::Threads => x.threads.cmp(&y.threads),
@@ -176,6 +174,62 @@ fn optional<T: PartialOrd>(x: Option<T>, y: Option<T>, reversed: bool) -> Orderi
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct ProcessUsage {
+    pub cpu: Option<f32>,
+    pub rss: Option<u64>,
+    pub threads: u64,
+    pub read: Option<f64>,
+    pub write: Option<f64>,
+}
+
+impl ProcessUsage {
+    pub fn from_process(p: &Process) -> Self {
+        Self {
+            cpu: p.cpu_percent,
+            rss: p.rss_bytes,
+            threads: u64::from(p.threads),
+            read: p.io.as_ref().and_then(|io| io.read_bytes_per_second),
+            write: p.io.as_ref().and_then(|io| io.write_bytes_per_second),
+        }
+    }
+
+    // Sum available readings, keeping a completely unknown metric unavailable.
+    pub fn include(&mut self, other: Self) {
+        fn add<T: Copy>(a: Option<T>, b: Option<T>, sum: impl FnOnce(T, T) -> T) -> Option<T> {
+            match (a, b) {
+                (Some(x), Some(y)) => Some(sum(x, y)),
+                _ => a.or(b),
+            }
+        }
+        self.cpu = add(self.cpu, other.cpu, |x, y| x + y);
+        self.rss = add(self.rss, other.rss, u64::saturating_add);
+        self.threads += other.threads;
+        self.read = add(self.read, other.read, |x, y| x + y);
+        self.write = add(self.write, other.write, |x, y| x + y);
+    }
+}
+
+impl ProcessSort {
+    pub fn compare_usage(
+        self,
+        a: (&Process, ProcessUsage),
+        b: (&Process, ProcessUsage),
+        descending: bool,
+    ) -> Ordering {
+        let (x, y) = if descending { (b.1, a.1) } else { (a.1, b.1) };
+        let order = match self {
+            Self::Cpu => optional(x.cpu, y.cpu, descending),
+            Self::Rss => optional(x.rss, y.rss, descending),
+            Self::Threads => x.threads.cmp(&y.threads),
+            Self::ReadRate => optional(x.read, y.read, descending),
+            Self::WriteRate => optional(x.write, y.write, descending),
+            _ => return self.compare(a.0, b.0, descending),
+        };
+        order.then_with(|| a.0.id.pid.cmp(&b.0.id.pid))
+    }
+}
+
 /// Index into one snapshot. Only ProcessId is valid across refreshes.
 pub struct ProcessTreeRow {
     pub index: usize,
@@ -202,10 +256,10 @@ impl Processes {
         })
     }
 
-    /// Depth-first forest over the supplied search/sort results, preserving sibling order.
-    /// A missing, filtered-out or reused parent leaves its children at the root.
-    pub fn tree(&self, rows: &[ProcessTreeRow]) -> Vec<ProcessTreeRow> {
-        let process = |i: usize| &self.entries[rows[i].index];
+    /// Traverse the whole snapshot before filtering so totals include hidden children.
+    pub fn tree(&self) -> Vec<ProcessTreeRow> {
+        let rows = &self.entries;
+        let process = |i: usize| &rows[i];
         let by_pid: HashMap<_, _> = (0..rows.len()).map(|i| (process(i).id.pid, i)).collect();
         let mut children = vec![None; rows.len()];
         let mut next = vec![None; rows.len()];
@@ -214,7 +268,10 @@ impl Processes {
             let p = process(i);
             match by_pid.get(&p.ppid) {
                 Some(&parent)
-                    if parent != i && process(parent).id.start_time_ticks <= p.id.start_time_ticks =>
+                    if parent != i
+                        && process(parent).id.start_time_ticks <= p.id.start_time_ticks
+                        && process(parent).uid == p.uid
+                        && !is_launcher(process(parent)) =>
                 {
                     next[i] = children[parent].replace(i);
                 }
@@ -238,7 +295,7 @@ impl Processes {
                 if std::mem::replace(&mut visited[i], true) {
                     continue;
                 }
-                tree.push(ProcessTreeRow { index: rows[i].index, depth });
+                tree.push(ProcessTreeRow { index: i, depth });
                 if let Some(sibling) = next[i] {
                     stack.push((sibling, depth));
                 }
@@ -249,4 +306,26 @@ impl Processes {
         }
         tree
     }
+}
+
+// Direct children of service managers and desktop launchers are separate apps.
+fn is_launcher(p: &Process) -> bool {
+    p.id.pid == 1
+        || matches!(
+            p.name.as_ref(),
+            "systemd"
+                | "init"
+                | "gnome-shell"
+                | "gnome-session-b"
+                | "plasmashell"
+                | "klauncher"
+                | "kdeinit5"
+                | "xfce4-session"
+                | "xfce4-panel"
+                | "cinnamon"
+                | "mate-panel"
+                | "sway"
+                | "Hyprland"
+                | "i3"
+        )
 }

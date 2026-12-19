@@ -84,7 +84,7 @@ impl Default for Preferences {
             panel_order: [0, 1, 2, 3, 4, 5],
             process_columns: [true; 7],
             startup: Page::Overview,
-            process_tree: false,
+            process_tree: true,
             process_commands: false,
             process_sort_column: 2,
             descending: true,

@@ -2,13 +2,13 @@ use super::{components::*, navigation::Page, theme::*};
 use crate::model::{
     Sample,
     processes::{
-        Process, ProcessId, ProcessSignal, ProcessSort, ProcessTreeRow, Processes,
+        Process, ProcessId, ProcessSignal, ProcessSort, ProcessTreeRow, ProcessUsage, Processes,
         UserProcessAction,
     },
 };
 use crate::{config::Preferences, sampling::Sampler};
 use egui::{Align, Button, Rect, RichText, ScrollArea, Stroke, TextEdit, Ui, pos2, vec2};
-use std::{io, sync::Arc};
+use std::{collections::HashSet, io, sync::Arc};
 
 #[derive(Default)]
 pub struct View {
@@ -16,7 +16,10 @@ pub struct View {
     pub focus_search: bool,
     filter: Filter,
     // Snapshot-local indices, invalidated whenever a new update arrives.
-    rows: Vec<ProcessTreeRow>,
+    rows: Vec<ListRow>,
+    matches: usize,
+    expanded: HashSet<ProcessId>,
+    collapsed_matches: HashSet<ProcessId>,
     rows_valid: bool,
     action: Option<Action>,
     selected: Option<ProcessId>,
@@ -77,7 +80,142 @@ struct Order {
     descending: bool,
 }
 
+enum ListRow {
+    Section(&'static str, usize),
+    Item {
+        index: usize,
+        depth: usize,
+        usage: ProcessUsage,
+        open: Option<bool>,
+    },
+}
+
+struct Node {
+    usage: ProcessUsage,
+    visible: bool,
+    children: Vec<usize>,
+}
+
+fn current_uid() -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    return Some(rustix::process::getuid().as_raw());
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 impl View {
+    fn filtering(&self) -> bool {
+        self.filter != Filter::All || !self.query.trim().is_empty()
+    }
+
+    fn rebuild(&mut self, processes: &Processes, tree: bool, order: &Order) {
+        let entries = &processes.entries;
+        let uid = current_uid();
+        let group = |i: usize| usize::from(uid.is_none() || entries[i].uid != uid);
+        let mut roots = [Vec::new(), Vec::new()];
+        let mut counts = [0usize; 2];
+        let mut nodes: Vec<_> = entries
+            .iter()
+            .map(|p| Node {
+                usage: ProcessUsage::from_process(p),
+                visible: false,
+                children: Vec::new(),
+            })
+            .collect();
+        for (i, p) in processes.search(&self.query) {
+            if self.filter.matches(p) {
+                nodes[i].visible = true;
+                counts[group(i)] += 1;
+                if !tree {
+                    roots[group(i)].push(i);
+                }
+            }
+        }
+        if tree {
+            let mut path: Vec<usize> = Vec::new();
+            let traversal = processes.tree();
+            for &ProcessTreeRow { index, depth } in &traversal {
+                path.truncate(depth);
+                if let Some(&parent) = path.last() {
+                    nodes[parent].children.push(index);
+                } else {
+                    roots[group(index)].push(index);
+                }
+                path.push(index);
+            }
+            // Fold each subtree once. Keep ancestors of search hits for context.
+            for row in traversal.iter().rev() {
+                let node = &nodes[row.index];
+                let mut usage = node.usage;
+                let mut visible = node.visible;
+                for &child in &node.children {
+                    usage.include(nodes[child].usage);
+                    visible |= nodes[child].visible;
+                }
+                nodes[row.index].usage = usage;
+                nodes[row.index].visible = visible;
+            }
+        }
+        if !self.expanded.is_empty() || !self.collapsed_matches.is_empty() {
+            let live: HashSet<_> = entries.iter().map(|p| p.id).collect();
+            self.expanded.retain(|id| live.contains(id));
+            self.collapsed_matches.retain(|id| live.contains(id));
+        }
+        let filtering = self.filtering();
+        let mut stack = Vec::new();
+        let push_level = |indices: &[usize], depth: usize, stack: &mut Vec<(usize, usize)>| {
+            let start = stack.len();
+            stack.extend(
+                indices
+                    .iter()
+                    .copied()
+                    .filter(|&i| nodes[i].visible)
+                    .map(|i| (i, depth)),
+            );
+            // Reverse the order for the LIFO stack.
+            stack[start..].sort_unstable_by(|&(a, _), &(b, _)| {
+                order.sort.compare_usage(
+                    (&entries[b], nodes[b].usage),
+                    (&entries[a], nodes[a].usage),
+                    order.descending,
+                )
+            });
+        };
+        self.rows.clear();
+        self.matches = counts.iter().sum();
+        for (g, label) in ["My applications", "System applications"]
+            .into_iter()
+            .enumerate()
+        {
+            if counts[g] == 0 {
+                continue;
+            }
+            self.rows.push(ListRow::Section(label, counts[g]));
+            push_level(&roots[g], 0, &mut stack);
+            while let Some((index, depth)) = stack.pop() {
+                let node = &nodes[index];
+                let id = entries[index].id;
+                let open = node.children.iter().any(|&i| nodes[i].visible).then(|| {
+                    if filtering {
+                        !self.collapsed_matches.contains(&id)
+                    } else {
+                        self.expanded.contains(&id)
+                    }
+                });
+                self.rows.push(ListRow::Item {
+                    index,
+                    depth,
+                    usage: node.usage,
+                    open,
+                });
+                if open == Some(true) {
+                    push_level(&node.children, depth + 1, &mut stack);
+                }
+            }
+        }
+        self.rows_valid = true;
+    }
+
     pub fn invalidate(&mut self) {
         self.rows.clear();
         self.rows_valid = false;
@@ -262,6 +400,28 @@ impl View {
             sort: COLUMNS[prefs.process_sort_column].key,
             descending: prefs.descending,
         };
+        let changed = previous_sort != prefs.process_sort_column
+            || previous != (self.filter, prefs.process_tree)
+            || filter_changed;
+        if changed {
+            self.invalidate();
+        }
+        if filter_changed || previous.0 != self.filter {
+            self.collapsed_matches.clear();
+        }
+        if !self.rows_valid {
+            self.rebuild(processes, prefs.process_tree, &order);
+        }
+        ui.small(format!(
+            "{} / {} Processes · {}",
+            self.matches,
+            processes.entries.len(),
+            if prefs.process_tree {
+                "Parent rows include subprocess usage."
+            } else {
+                "Select a name for details."
+            }
+        ));
         let sorted = header(ui, columns, Some(&mut order));
         if sorted {
             prefs.process_sort_column = COLUMNS
@@ -269,44 +429,9 @@ impl View {
                 .position(|c| c.key == order.sort)
                 .unwrap_or(2);
             prefs.descending = order.descending;
-        }
-        let changed = previous_sort != prefs.process_sort_column
-            || sorted
-            || previous != (self.filter, prefs.process_tree)
-            || filter_changed;
-        if changed {
-            self.invalidate();
-        }
-        if !self.rows_valid {
-            let entries = &processes.entries;
-            if self.rows.capacity() > entries.len().max(64) * 4 {
-                self.rows.shrink_to(entries.len());
-            }
-            if self.filter == Filter::All && self.query.trim().is_empty() {
-                self.rows.reserve(entries.len());
-            }
-            self.rows.extend(
-                processes
-                    .search(&self.query)
-                    .filter(|(_, p)| self.filter.matches(p))
-                    .map(|(index, _)| ProcessTreeRow { index, depth: 0 }),
-            );
-            self.rows.sort_unstable_by(|a, b| {
-                order
-                    .sort
-                    .compare(&entries[a.index], &entries[b.index], order.descending)
-            });
-            if prefs.process_tree {
-                self.rows = processes.tree(&self.rows);
-            }
-            self.rows_valid = true;
+            self.rebuild(processes, prefs.process_tree, &order);
         }
         let rows = &self.rows;
-        ui.small(format!(
-            "{} of {} processes · select a name for details",
-            rows.len(),
-            processes.entries.len()
-        ));
         if rows.is_empty() {
             empty(
                 ui,
@@ -321,16 +446,62 @@ impl View {
         let mut list = ScrollArea::vertical()
             .id_salt("process-list")
             .auto_shrink([false, false]);
-        if changed {
+        if changed || sorted {
             list = list.vertical_scroll_offset(0.0);
         }
         let height = ui.spacing().interact_size.y;
+        let mut toggle = None;
         list.show_rows(ui, height, rows.len(), |ui, range| {
-            for &ProcessTreeRow { index, depth } in &rows[range] {
-                let process = &processes.entries[index];
-                row(ui, columns, process, depth, prefs, Some(&mut self.selected));
+            for item in &rows[range] {
+                match *item {
+                    ListRow::Section(label, count) => {
+                        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+                        ui.painter().rect_filled(rect, 2, palette().bar);
+                        let rects = cells(rect, columns);
+                        column_rules(ui, &rects);
+                        let title = format!("{} · {count}", label);
+                        cell(
+                            ui,
+                            rects[0].shrink2(vec2(5.0, 0.0)),
+                            RichText::new(title).strong().color(palette().accent),
+                            Align::LEFT,
+                        );
+                    }
+                    ListRow::Item {
+                        index,
+                        depth,
+                        usage,
+                        open,
+                    } => {
+                        let process = &processes.entries[index];
+                        if row(
+                            ui,
+                            columns,
+                            process,
+                            depth,
+                            usage,
+                            open,
+                            prefs,
+                            Some(&mut self.selected),
+                        ) {
+                            toggle = Some(process.id);
+                        }
+                    }
+                }
             }
         });
+        if let Some(id) = toggle {
+            let overrides = if self.filtering() {
+                &mut self.collapsed_matches
+            } else {
+                &mut self.expanded
+            };
+            if !overrides.remove(&id) {
+                overrides.insert(id);
+            }
+            self.rows_valid = false;
+            ui.ctx().request_repaint();
+        }
     }
 
     fn details(
@@ -498,7 +669,17 @@ pub fn summary(
         top
     });
     for &i in &rows[..count] {
-        row(ui, columns, &processes.entries[i], 0, prefs, None);
+        let p = &processes.entries[i];
+        row(
+            ui,
+            columns,
+            p,
+            0,
+            ProcessUsage::from_process(p),
+            None,
+            prefs,
+            None,
+        );
     }
 }
 
@@ -576,8 +757,22 @@ fn layout(ui: &mut Ui, columns: [f32; 8], height: f32) -> [Rect; 8] {
     cells(rect, columns)
 }
 
+fn column_rules(ui: &Ui, rects: &[Rect; 8]) {
+    let half_gap = ui.spacing().item_spacing.y * 0.5;
+    for rect in rects.iter().skip(1).filter(|rect| rect.width() > 0.0) {
+        ui.painter().vline(
+            rect.left() - GAP * 0.5,
+            rect.top() - half_gap..=rect.bottom() + half_gap,
+            Stroke::new(1.0, palette().rule),
+        );
+    }
+}
+
 fn header(ui: &mut Ui, columns: [f32; 8], mut order: Option<&mut Order>) -> bool {
     let rects = layout(ui, columns, 24.0);
+    if order.is_some() {
+        column_rules(ui, &rects);
+    }
     let mut changed = false;
     for (col, rect) in COLUMNS.iter().zip(rects) {
         if rect.width() <= 0.0 {
@@ -644,14 +839,16 @@ fn row(
     columns: [f32; 8],
     p: &Process,
     depth: usize,
+    usage: ProcessUsage,
+    open: Option<bool>,
     prefs: &Preferences,
     selection: Option<&mut Option<ProcessId>>,
-) {
+) -> bool {
     let height = ui.spacing().interact_size.y;
     let rects = layout(ui, columns, height);
     let row = rects[0].union(*rects.iter().rfind(|r| r.width() > 0.0).unwrap_or(&rects[0]));
     if !ui.is_rect_visible(row) {
-        return;
+        return false;
     }
     if selection.as_deref() == Some(&Some(p.id)) {
         ui.painter()
@@ -669,6 +866,45 @@ fn row(
             name.center().y,
             Stroke::new(1.0, palette().muted),
         );
+    }
+    let mut toggle = false;
+    if selection.is_some() {
+        column_rules(ui, &rects);
+        ui.painter().hline(
+            row.left()..=row.right(),
+            row.bottom() + ui.spacing().item_spacing.y * 0.5,
+            Stroke::new(1.0, palette().rule),
+        );
+        if prefs.process_tree {
+            let arrow = Rect::from_min_size(name.min, vec2(20.0, height));
+            name.min.x = arrow.right();
+            if let Some(expanded) = open {
+                let response = ui
+                    .interact(
+                        arrow,
+                        ui.make_persistent_id(("branch", p.id)),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(if expanded { "Collapse" } else { "Expand" });
+                toggle = response.clicked();
+                let center = arrow.center();
+                let points = if expanded {
+                    [vec2(-4.0, -2.0), vec2(0.0, 2.0), vec2(4.0, -2.0)]
+                } else {
+                    [vec2(-2.0, -4.0), vec2(2.0, 0.0), vec2(-2.0, 4.0)]
+                };
+                let color = if response.hovered() {
+                    palette().accent
+                } else {
+                    palette().label
+                };
+                ui.painter().line(
+                    points.map(|offset| center + offset).to_vec(),
+                    Stroke::new(1.6, color),
+                );
+            }
+        }
     }
     let display_name = p
         .command_line
@@ -702,6 +938,9 @@ fn row(
     };
     title.on_hover_ui(|ui| {
         ui.label(format!("{} · PID {} · {}", p.name, p.id.pid, p.state));
+        if open.is_some() {
+            ui.small("Includes all subprocesses");
+        }
         if let Some(cmd) = p.command_line.as_deref().filter(|s| !s.is_empty()) {
             ui.label(cmd);
         }
@@ -710,10 +949,10 @@ fn row(
         number(ui, pid, p.id.pid.to_string());
     }
     if cpu.width() > 0.0 {
-        number(ui, cpu, percent(p.cpu_percent));
+        number(ui, cpu, percent(usage.cpu));
     }
     if rss.width() > 0.0 {
-        number(ui, rss, optional(p.rss_bytes, bytes));
+        number(ui, rss, optional(usage.rss, bytes));
     }
     if user.width() > 0.0 {
         cell(
@@ -724,26 +963,13 @@ fn row(
         );
     }
     if threads.width() > 0.0 {
-        number(ui, threads, p.threads.to_string());
+        number(ui, threads, usage.threads.to_string());
     }
     if read.width() > 0.0 {
-        number(
-            ui,
-            read,
-            rate(
-                p.io.as_ref().and_then(|io| io.read_bytes_per_second),
-                prefs.rates_in_bits,
-            ),
-        );
+        number(ui, read, rate(usage.read, prefs.rates_in_bits));
     }
     if write.width() > 0.0 {
-        number(
-            ui,
-            write,
-            rate(
-                p.io.as_ref().and_then(|io| io.write_bytes_per_second),
-                prefs.rates_in_bits,
-            ),
-        );
+        number(ui, write, rate(usage.write, prefs.rates_in_bits));
     }
+    toggle
 }
