@@ -22,6 +22,8 @@ pub(super) struct GpuCollector {
     pub(super) pids: Vec<u32>,
     #[cfg(target_os = "linux")]
     devices: std::collections::BTreeMap<sysfs::Adapter, DeviceState>,
+    #[cfg(target_os = "linux")]
+    session: Option<nvml::Session>,
 }
 
 #[cfg(target_os = "linux")]
@@ -47,10 +49,20 @@ impl Collector for GpuCollector {
         // Rebuild the set each round. Unplugging, rebinding and reusing a PCI
         // address with a new sysfs inode all invalidate the old counters.
         let mut previous = std::mem::take(&mut self.devices);
+        let mut nvml = self.session.take().map(Ok);
         let mut gpu = Gpu::default();
         let adapters = sysfs::discover(&mut gpu.errors)?;
         let clients = fdinfo::scan(&adapters, &self.pids, &mut gpu.errors);
-        let mut nvml = None;
+        // Repeated NVML initialization can leak an eventfd per round. Only
+        // reuse a session for the same PCI devices, including their sysfs inodes.
+        if adapters
+            .iter()
+            .filter(|a| a.driver == GpuDriver::Nvidia)
+            .ne(previous.keys().filter(|a| a.driver == GpuDriver::Nvidia))
+        {
+            nvml = None;
+        }
+        let mut reusable = true;
 
         for (adapter, current) in adapters.into_iter().zip(clients) {
             let mut state = previous.remove(&adapter).unwrap_or_else(|| DeviceState {
@@ -74,8 +86,8 @@ impl Collector for GpuCollector {
                 // Keep only static identity through suspension.
                 state = DeviceState::default();
             } else if adapter.driver == GpuDriver::Nvidia {
-                // A session lives for one round only. Retaining device handles
-                // between polls can prevent a laptop dGPU from suspending.
+                // An open session can keep a runtime-managed laptop GPU awake.
+                reusable &= adapter.runtime_d3_disabled();
                 let session = nvml.get_or_insert_with(nvml::Session::open);
                 // Loading the driver can take time. Recheck before attaching.
                 device.status = adapter.sample_status(&mut device.errors);
@@ -83,7 +95,7 @@ impl Collector for GpuCollector {
                 if device.status == GpuStatus::Active {
                     match session {
                         Ok(session) => {
-                            session.sample(&mut device, &mut samples);
+                            reusable &= session.sample(&mut device, &mut samples);
                             state.nvml = samples;
                         }
                         Err(error) => device.errors.push(error.clone()),
@@ -99,6 +111,13 @@ impl Collector for GpuCollector {
             state.kind = device.kind;
             self.devices.insert(adapter, state);
             gpu.devices.push(device);
+        }
+        if reusable
+            && gpu.devices.iter().any(|d| {
+                d.driver == GpuDriver::Nvidia && d.status == GpuStatus::Active
+            })
+        {
+            self.session = nvml.and_then(Result::ok);
         }
         Ok(gpu)
     }

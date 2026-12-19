@@ -122,7 +122,7 @@ struct ProcessSample {
     decoder: u32,
 }
 
-// Only ordinary sample memory survives a poll, never a session or device handle.
+// Per-device counters are independent of the shared NVML session.
 #[derive(Default)]
 pub(super) struct ProcessSamples {
     cursor: Option<u64>,
@@ -156,9 +156,10 @@ impl Session {
         })
     }
 
-    pub fn sample(&self, device: &mut GpuDevice, samples: &mut ProcessSamples) {
+    /// A failed PCI lookup requires a fresh session on the next round.
+    pub fn sample(&self, device: &mut GpuDevice, samples: &mut ProcessSamples) -> bool {
         let Ok(address) = CString::new(device.pci_address.as_str()) else {
-            return;
+            return false;
         };
         let mut handle = ptr::null_mut();
         // SAFETY: live session, NUL-terminated PCI address and writable handle.
@@ -166,7 +167,7 @@ impl Session {
         if status != SUCCESS || handle.is_null() {
             device.errors.push(format!("NVML PCI: {status}"));
             samples.cursor = None;
-            return;
+            return false;
         }
         let errors = &mut device.errors;
         let m = &mut device.metrics;
@@ -261,6 +262,7 @@ impl Session {
         if let Some(read) = symbol!(lib, c"nvmlDeviceGetProcessUtilization", Processes) {
             device.processes = processes(read, handle, samples, errors);
         }
+        true
     }
 }
 

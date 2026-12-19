@@ -112,6 +112,19 @@ pub(in crate::collectors) fn power_status(path: &Path) -> io::Result<GpuStatus> 
 }
 
 impl Adapter {
+    pub fn runtime_d3_disabled(&self) -> bool {
+        let path = Path::new("/proc/driver/nvidia/gpus")
+            .join(&self.address)
+            .join("power");
+        // Unknown or missing power information must allow runtime suspend.
+        fs::read_to_string(path).is_ok_and(|power| {
+            power.lines().any(|line| {
+                line.strip_prefix("Runtime D3 status:")
+                    .is_some_and(|status| status.split_whitespace().next() == Some("Disabled"))
+            })
+        })
+    }
+
     pub fn sample_status(&self, errors: &mut Vec<String>) -> GpuStatus {
         self.status().unwrap_or_else(|error| {
             errors.push(format!("runtime PM: {error}"));
