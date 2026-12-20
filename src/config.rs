@@ -138,7 +138,7 @@ impl Config {
     }
 }
 
-fn config_path() -> io::Result<PathBuf> {
+pub fn config_dir() -> io::Result<PathBuf> {
     let absolute = |key| {
         env::var_os(key)
             .map(PathBuf::from)
@@ -147,7 +147,11 @@ fn config_path() -> io::Result<PathBuf> {
     let base = absolute("XDG_CONFIG_HOME")
         .or_else(|| absolute("HOME").map(|home| home.join(".config")))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No configuration directory"))?;
-    Ok(base.join("flik/config.toml"))
+    Ok(base)
+}
+
+fn config_path() -> io::Result<PathBuf> {
+    Ok(config_dir()?.join("flik/config.toml"))
 }
 
 fn load(path: &Path) -> io::Result<Option<Preferences>> {

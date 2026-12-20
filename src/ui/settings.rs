@@ -12,7 +12,12 @@ pub const PANELS: [Page; 6] = [
     Page::Processes,
 ];
 
-pub fn show(ui: &mut Ui, prefs: &mut Preferences, store: &mut Store) {
+pub fn show(
+    ui: &mut Ui,
+    prefs: &mut Preferences,
+    store: &mut Store,
+    extras: &mut super::extras::Extras,
+) {
     ui.set_max_width(ui.available_width().min(640.0));
     let status = if store.error.is_some() {
         "Changes not saved"
@@ -39,6 +44,7 @@ pub fn show(ui: &mut Ui, prefs: &mut Preferences, store: &mut Store) {
         }
     }
     section(ui, "Appearance");
+    extras.fonts.controls(ui);
     ui.horizontal_wrapped(|ui| {
         for theme in [
             Theme::Dark,
@@ -155,6 +161,7 @@ pub fn show(ui: &mut Ui, prefs: &mut Preferences, store: &mut Store) {
     divider(ui);
     if ui.button("Restore defaults").clicked() {
         *prefs = Preferences::default();
+        extras.fonts.reset(ui.ctx());
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
             prefs.window_size.map(|v| v as f32).into(),
         ));

@@ -5,7 +5,11 @@ edition = "2024"
 publish = false
 
 [dependencies]
-egui = { version = "0.37.0", features = ["default_fonts"] }
+egui = { version = "0.37.0", features = ["default_fonts", "monochrome_emoji_fonts"] }
+egui_system_font_provider = "0.37.0"
+rfd = "0.18.0"
+skrifa = "0.44.0"
+tempfile = "3"
 egui-winit = { version = "0.37.0", default-features = false, features = ["wayland", "x11"] }
 softbuffer = { version = "0.4.8", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
 serde = { version = "1", features = ["derive"] }

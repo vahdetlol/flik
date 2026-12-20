@@ -3,7 +3,10 @@ mod components;
 mod cpu;
 mod dashboard;
 mod disks;
+mod extras;
+mod fonts;
 mod gpu;
+mod i18n;
 mod icons;
 mod memory;
 mod navigation;
@@ -35,6 +38,7 @@ pub struct App {
     paused: bool,
     hidden: bool,
     preferences: settings::Preferences,
+    pub(crate) extras: extras::Extras,
     processes: processes::View,
 }
 
@@ -47,6 +51,7 @@ impl App {
     ) -> Self {
         Self {
             logo: None,
+            extras: Default::default(),
             config: preferences.sampling(),
             colors,
             store,
@@ -74,6 +79,7 @@ impl App {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.store.poll();
         let ctx = ui.ctx();
+        self.extras.fonts.poll(ctx);
         if theme::resolve(ctx, &self.preferences) != self.colors {
             self.colors = theme::install_theme(ctx, &self.preferences);
         }

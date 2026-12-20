@@ -29,7 +29,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             store.queue(prefs);
         }
         let sampler = Sampler::start(scope, prefs.sampling(), notify)?;
-        let app = ui::App::new(prefs, sampler, store, theme);
+        let mut app = ui::App::new(prefs, sampler, store, theme);
+        app.extras.fonts.load(&ctx);
         native::run(events, ctx, app, prefs.window_size)
     })
 }

@@ -54,7 +54,9 @@ pub(super) fn show(ui: &mut Ui, app: &mut App) {
                     }
                     Page::Network => network::show(ui, latest, true, &app.preferences),
                     Page::Processes => unreachable!(),
-                    Page::Settings => settings::show(ui, &mut app.preferences, &mut app.store),
+                    Page::Settings => {
+                        settings::show(ui, &mut app.preferences, &mut app.store, &mut app.extras)
+                    }
                 });
         });
 }
