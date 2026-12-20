@@ -1,3 +1,4 @@
+use super::i18n::{tr, turkish};
 use super::{icons, theme::*};
 use crate::{config::Config, sampling::Update};
 use egui::{
@@ -8,7 +9,7 @@ use egui::{
 pub use crate::config::Page;
 
 impl Page {
-    pub const TABS: [(Self, Key); 9] = [
+    pub const TABS: [(Self, Key); 11] = [
         (Self::Overview, Key::Num1),
         (Self::Cpu, Key::Num2),
         (Self::Memory, Key::Num3),
@@ -17,20 +18,24 @@ impl Page {
         (Self::Network, Key::Num6),
         (Self::Processes, Key::Num7),
         (Self::Sensors, Key::Num9),
+        (Self::System, Key::Num0),
+        (Self::Containers, Key::D),
         (Self::Settings, Key::Num8),
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Overview => "Overview",
+            Self::Overview => tr("Overview"),
             Self::Cpu => "CPU",
-            Self::Memory => "Memory",
+            Self::Memory => tr("Memory"),
             Self::Gpu => "GPU",
-            Self::Disks => "Disks",
-            Self::Network => "Network",
-            Self::Processes => "Processes",
-            Self::Sensors => "Sensors",
-            Self::Settings => "Settings",
+            Self::Disks => tr("Disks"),
+            Self::Network => tr("Network"),
+            Self::Processes => tr("Processes"),
+            Self::Sensors => tr("Sensors"),
+            Self::System => tr("System"),
+            Self::Containers => tr("Containers"),
+            Self::Settings => tr("Settings"),
         }
     }
 }
@@ -144,9 +149,9 @@ pub fn toolbar(ui: &mut Ui, page: &mut Page, paused: &mut bool, logo: egui::Text
                 }
                 let response = target(ui, slot, false);
                 let action = if *paused {
-                    "Resume display"
+                    tr("Resume display")
                 } else {
-                    "Pause display"
+                    tr("Pause display")
                 };
                 response.widget_info(|| WidgetInfo::labeled(Role::Button, true, action));
                 icons::playback(
@@ -241,17 +246,17 @@ pub fn status(
             ui.horizontal_centered(|ui| {
                 let width = ui.available_width();
                 let (state, color) = if paused {
-                    ("Paused", palette().warning)
+                    (tr("Paused"), palette().warning)
                 } else if latest.is_some() {
-                    ("Live", palette().accent)
+                    (tr("Live"), palette().accent)
                 } else {
-                    ("Waiting", palette().muted)
+                    (tr("Waiting"), palette().muted)
                 };
                 let (_, dot) = ui.allocate_space(vec2(7.0, 7.0));
                 ui.painter().circle_filled(dot.center(), 3.0, color);
                 ui.label(RichText::new(state).size(SMALL).color(color));
                 if let Some(error) = settings_error {
-                    ui.colored_label(palette().warning, "Settings error")
+                    ui.colored_label(palette().warning, tr("Settings error"))
                         .on_hover_text(error);
                 } else if width < 430.0 {
                     ui.small(page.label());
@@ -260,9 +265,13 @@ pub fn status(
                     let count = update.snapshot.errors().count();
                     if count > 0 {
                         ui.label(
-                            RichText::new(format!("{count} failed"))
-                                .size(SMALL)
-                                .color(palette().error),
+                            RichText::new(if turkish() {
+                                format!("{count} hata")
+                            } else {
+                                format!("{count} failed")
+                            })
+                            .size(SMALL)
+                            .color(palette().error),
                         )
                         .on_hover_ui(|ui| {
                             let names = update
@@ -270,7 +279,15 @@ pub fn status(
                                 .errors()
                                 .map(|(name, _)| name)
                                 .collect::<Vec<_>>();
-                            ui.label(format!("Could not read {}", names.join(", ")));
+                            ui.label(format!(
+                                "{} {}",
+                                if turkish() {
+                                    "Okunamadı"
+                                } else {
+                                    "Could not read"
+                                },
+                                names.join(", ")
+                            ));
                         });
                     }
                 }
@@ -278,14 +295,16 @@ pub fn status(
                     if width >= 580.0 {
                         let n = latest.map_or(0, |u| u.history.iter().len());
                         ui.small(format!(
-                            "History   {n} / {} samples",
+                            "{}   {n} / {}",
+                            if turkish() { "Geçmiş" } else { "History" },
                             config.history_capacity
                         ));
                         ui.separator();
                     }
                     if width >= 380.0 {
                         ui.small(format!(
-                            "Interval   {} s",
+                            "{}   {} s",
+                            if turkish() { "Aralık" } else { "Interval" },
                             config.refresh_interval.as_secs_f64()
                         ));
                     }

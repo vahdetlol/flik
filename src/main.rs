@@ -1,5 +1,7 @@
 mod collectors;
 mod config;
+mod desktop;
+mod export;
 mod history;
 mod model;
 mod native;
@@ -14,10 +16,10 @@ use std::thread;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let loaded = Store::read();
     let prefs = loaded.as_ref().ok().copied().flatten().unwrap_or_default();
-    let events = EventLoop::new()?;
+    let events = EventLoop::<desktop::Event>::with_user_event().build()?;
     let proxy = events.create_proxy();
     let notify = move || {
-        let _ = proxy.send_event(());
+        let _ = proxy.send_event(desktop::Event::Refresh);
     };
 
     thread::scope(|scope| {

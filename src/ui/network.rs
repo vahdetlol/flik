@@ -1,3 +1,4 @@
+use super::i18n::tr;
 use super::{
     charts::{Chart, Scale, Series},
     components::*,
@@ -35,13 +36,13 @@ pub fn show(
             history: &update.history,
             series: &[
                 Series {
-                    name: "Download",
+                    name: tr("Download"),
                     color: palette().memory,
                     value: &|p| p.traffic(nic.index)[0],
                     area: true,
                 },
                 Series {
-                    name: "Upload",
+                    name: tr("Upload"),
                     color: palette().accent,
                     value: &|p| p.traffic(nic.index)[1],
                     area: false,
@@ -54,25 +55,25 @@ pub fn show(
         }
         .show(ui, if detail { 155.0 } else { 56.0 });
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(palette().memory, "Download");
-            ui.colored_label(palette().accent, "Upload");
+            ui.colored_label(palette().memory, tr("Download"));
+            ui.colored_label(palette().accent, tr("Upload"));
         });
     };
     if net.interfaces.is_empty() {
-        empty(ui, "No network interfaces detected.");
+        empty(ui, tr("No network interfaces detected."));
     } else if detail {
         for nic in &net.interfaces {
             let kind = match nic.kind {
                 NetworkKind::Ethernet => "Ethernet",
                 NetworkKind::WiFi => "Wi-Fi",
                 NetworkKind::Vpn => "VPN",
-                NetworkKind::Loopback => "Loopback",
-                NetworkKind::Other => "Other",
+                NetworkKind::Loopback => tr("Loopback"),
+                NetworkKind::Other => tr("Other"),
             };
             let state = if nic.connected {
-                "Connected"
+                tr("Connected")
             } else {
-                "Disconnected"
+                tr("Disconnected")
             };
             section(ui, &format!("{} · {kind} · {state}", nic.name));
             for addr in &nic.ipv4_addresses {
@@ -83,7 +84,7 @@ pub fn show(
             }
             metric(
                 ui,
-                "Link speed",
+                tr("Link speed"),
                 optional(nic.link_speed_mbps, |v| format!("{v} Mbps")),
             );
             plot(ui, nic);
@@ -93,7 +94,7 @@ pub fn show(
         plot(ui, nic);
         traffic(ui, nic, false, prefs.rates_in_bits);
     } else {
-        empty(ui, "No active connection.");
+        empty(ui, tr("No active connection."));
     }
 }
 
@@ -102,31 +103,31 @@ fn traffic(ui: &mut Ui, nic: &NetworkInterface, detail: bool, bits: bool) {
         return;
     };
     if t.download_bytes_per_second.is_none() && t.upload_bytes_per_second.is_none() {
-        loading(ui, "Waiting for comparable counters…");
+        loading(ui, tr("Waiting for comparable counters…"));
     }
     metrics(
         ui,
         [
             (
-                "Download",
+                tr("Download"),
                 rate(t.download_bytes_per_second.map(|n| n as f64), bits),
             ),
             (
-                "Upload",
+                tr("Upload"),
                 rate(t.upload_bytes_per_second.map(|n| n as f64), bits),
             ),
-            ("Received", bytes(t.received_bytes)),
-            ("Sent", bytes(t.sent_bytes)),
+            (tr("Received"), bytes(t.received_bytes)),
+            (tr("Sent"), bytes(t.sent_bytes)),
         ],
     );
     if detail {
         metrics(
             ui,
             [
-                ("RX errors", t.receive_errors.to_string()),
-                ("TX errors", t.transmit_errors.to_string()),
-                ("RX dropped", t.receive_dropped_packets.to_string()),
-                ("TX dropped", t.transmit_dropped_packets.to_string()),
+                (tr("RX errors"), t.receive_errors.to_string()),
+                (tr("TX errors"), t.transmit_errors.to_string()),
+                (tr("RX dropped"), t.receive_dropped_packets.to_string()),
+                (tr("TX dropped"), t.transmit_dropped_packets.to_string()),
             ],
         );
     }

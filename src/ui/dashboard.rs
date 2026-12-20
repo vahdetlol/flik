@@ -1,3 +1,4 @@
+use super::i18n::tr;
 use super::{
     App,
     components::{divider, heading, loading, note},
@@ -52,11 +53,22 @@ pub(super) fn show(ui: &mut Ui, app: &mut App) {
                     Page::Disks => {
                         disks::show(ui, snapshot.map(|s| &s.disk), true, &app.preferences)
                     }
-                    Page::Network => network::show(ui, latest, true, &app.preferences),
-                    Page::Processes => unreachable!(),
-                    Page::Settings => {
-                        settings::show(ui, &mut app.preferences, &mut app.store, &mut app.extras)
+                    Page::Network => {
+                        app.extras.traffic(ui, latest, &app.preferences, app.paused);
+                        divider(ui);
+                        network::show(ui, latest, true, &app.preferences)
                     }
+                    Page::System => app.extras.system(ui, latest, app.paused),
+                    Page::Containers => app.extras.containers(ui, app.paused),
+                    Page::Processes => unreachable!(),
+                    Page::Settings => settings::show(
+                        ui,
+                        &mut app.preferences,
+                        &mut app.store,
+                        &mut app.extras,
+                        latest,
+                        &app.sampler,
+                    ),
                 });
         });
 }
@@ -70,7 +82,7 @@ fn overview(
 ) {
     let Some(update) = latest else {
         heading(ui, Page::Overview, "", "");
-        loading(ui, "Waiting for the first sample…");
+        loading(ui, tr("Waiting for the first sample…"));
         return;
     };
     let mut panels = [Page::Overview; 6];
@@ -84,7 +96,7 @@ fn overview(
     if count == 0 {
         note(
             ui,
-            "All Overview panels are hidden. Choose panels in Settings.",
+            tr("All Overview panels are hidden. Choose panels in Settings."),
         );
         return;
     }

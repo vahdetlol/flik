@@ -43,6 +43,18 @@ impl Cores {
 }
 
 impl Point {
+    pub fn peak_gpu(&self) -> Option<f32> {
+        self.gpus.iter().map(|g| g.1).reduce(f32::max)
+    }
+    pub fn total_rates(&self) -> [Option<f32>; 2] {
+        [0, 1].map(|i| {
+            self.network
+                .iter()
+                .filter_map(|(_, rates)| rates[i])
+                .reduce(|a, b| a + b)
+        })
+    }
+
     pub fn core(&self, id: u32) -> Option<f32> {
         match &self.cores {
             Cores::Dense(values) => values.get(id as usize).copied(),
@@ -99,7 +111,11 @@ impl Timeline {
         trim_capacity(&mut self.times, config.history_capacity);
 
         let cpu = snapshot.cpu.as_ref().ok();
-        let devices = snapshot.gpu.as_ref().map(|g| g.devices.as_slice()).unwrap_or_default();
+        let devices = snapshot
+            .gpu
+            .as_ref()
+            .map(|g| g.devices.as_slice())
+            .unwrap_or_default();
         if self
             .gpu_addresses
             .iter()
@@ -172,7 +188,9 @@ impl Batch {
     /// The displayed prefix and unread suffix are disjoint and chronological.
     pub fn into_history(mut self, displayed: Option<History>) -> History {
         let keep = self.total - 1 - self.unread.len();
-        let mut points = if let Some(History { mut points, .. }) = displayed && keep > 0 {
+        let mut points = if let Some(History { mut points, .. }) = displayed
+            && keep > 0
+        {
             debug_assert!(points.len() >= keep);
             points.drain(..points.len().saturating_sub(keep));
             points.append(&mut self.unread);

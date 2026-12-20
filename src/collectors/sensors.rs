@@ -15,6 +15,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct SensorsCollector {
     previous: BTreeMap<SensorSource, Energy>,
+    consumption: BTreeMap<SensorSource, (Instant, f64, f64)>,
 }
 
 impl Collector for SensorsCollector {
@@ -42,10 +43,32 @@ impl Collector for SensorsCollector {
                 scan.readings.power.push(Power {
                     source: source.clone(),
                     watts,
+                    energy_wh: 0.0,
                     kind: PowerKind::IntervalAverage,
                 });
             }
         }
+        // Channels can overlap. Integrate each independently, and never
+        // extrapolate an instantaneous reading across a gap in sampling.
+        for power in &mut scan.readings.power {
+            if let Some(&(at, watts, accumulated)) = self.consumption.get(&power.source) {
+                let seconds = sampled_at.saturating_duration_since(at).as_secs_f64();
+                let mean = match power.kind {
+                    PowerKind::IntervalAverage => power.watts,
+                    _ if seconds > 30.0 => 0.0,
+                    _ => (watts + power.watts) * 0.5,
+                };
+                power.energy_wh = accumulated + mean * seconds / 3600.0;
+            } else if let Some(old) = self.previous.get(&power.source) {
+                let seconds = sampled_at.saturating_duration_since(old.sampled_at).as_secs_f64();
+                power.energy_wh = power.watts * seconds / 3600.0;
+            }
+            self.consumption.insert(
+                power.source.clone(),
+                (sampled_at, power.watts, power.energy_wh),
+            );
+        }
+        self.consumption.retain(|_,(at,_,_)| *at == sampled_at);
         // Drop baselines for disconnected or unreadable devices.
         self.previous = scan.energy;
         let mut readings = scan.readings;
@@ -202,6 +225,7 @@ impl Scan {
                     if let Some(value) = self.number::<u64>(&path) {
                         self.readings.power.push(Power {
                             source: source(&path, label),
+                            energy_wh: 0.0,
                             watts: value as f64 / 1_000_000.0,
                             kind,
                         });

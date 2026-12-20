@@ -126,12 +126,16 @@ pub fn resolve(ctx: &egui::Context, prefs: &Preferences) -> Palette {
         selected: canvas.lerp_to_gamma(accent, 0.22),
         label: shade(0.84),
         muted: shade(0.67),
-        warning: if light {
+        warning: if theme == Theme::Custom {
+            rgb(prefs.warning_color)
+        } else if light {
             rgb([148, 85, 0])
         } else {
             DARK.warning
         },
-        error: if light {
+        error: if theme == Theme::Custom {
+            rgb(prefs.error_color)
+        } else if light {
             rgb([176, 38, 46])
         } else {
             DARK.error

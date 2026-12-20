@@ -3,7 +3,10 @@
 mod damage;
 mod raster;
 
-use crate::ui::App;
+use crate::{
+    desktop::{self, Event},
+    ui::App,
+};
 use egui::{Context, ViewportBuilder, ViewportId};
 use egui_winit::winit::{
     application::ApplicationHandler,
@@ -22,12 +25,16 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-pub fn run(events: EventLoop<()>, ctx: Context, app: App, size: [u32; 2]) -> Result<()> {
+pub fn run(events: EventLoop<Event>, ctx: Context, app: App, size: [u32; 2]) -> Result<()> {
     let mut desktop = Desktop {
         ctx,
         app,
         size,
         view: None,
+        painter: Default::default(),
+        proxy: events.create_proxy(),
+        tray: None,
+        tray_mode: None,
         error: None,
     };
     events.set_control_flow(ControlFlow::Wait);
@@ -40,15 +47,55 @@ struct Desktop {
     app: App,
     size: [u32; 2],
     view: Option<View>,
+    painter: raster::Painter,
+    proxy: egui_winit::winit::event_loop::EventLoopProxy<Event>,
+    tray: Option<desktop::Handle>,
+    tray_mode: Option<bool>,
     error: Option<Box<dyn Error>>,
 }
 
-impl ApplicationHandler for Desktop {
+impl Desktop {
+    fn hide(&mut self, events: &ActiveEventLoop) {
+        self.size = self.app.preferences.window_size;
+        if let Some(mut view) = self.view.take() {
+            view.painter.forget_surface();
+            self.painter = view.painter;
+        }
+        self.app.set_hidden(true);
+        events.set_control_flow(ControlFlow::Wait);
+    }
+
+    fn sync_tray(&mut self) {
+        let prefs = self.app.preferences;
+        let mode = prefs.tray.then_some(prefs.turkish);
+        if self.tray_mode == mode {
+            return;
+        }
+        self.tray_mode = mode;
+        if let Some(old) = self.tray.take() {
+            old.shutdown().wait();
+        }
+        self.app.extras.tray_error = None;
+        if let Some(turkish) = mode {
+            match desktop::start(self.proxy.clone(), turkish) {
+                Ok(handle) => self.tray = Some(handle),
+                Err(e) => self.app.extras.tray_error = Some(e.to_string()),
+            }
+        }
+        if let Some(view) = &mut self.view {
+            view.request_redraw();
+        }
+    }
+}
+impl ApplicationHandler<Event> for Desktop {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.view.is_none() {
             events.listen_device_events(DeviceEvents::Never);
             match View::new(events, &self.ctx, self.size) {
-                Ok(view) => self.view = Some(view),
+                Ok(mut view) => {
+                    view.painter = std::mem::take(&mut self.painter);
+                    self.view = Some(view);
+                }
                 Err(error) => {
                     self.error = Some(error);
                     events.exit();
@@ -66,7 +113,22 @@ impl ApplicationHandler for Desktop {
         }
     }
 
-    fn user_event(&mut self, events: &ActiveEventLoop, (): ()) {
+    fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
+        match event {
+            Event::Quit => return events.exit(),
+            Event::Toggle if self.view.is_some() => return self.hide(events),
+            Event::Offline | Event::Toggle => {
+                if matches!(event, Event::Offline) {
+                    self.tray = None;
+                    self.app.extras.tray_error = Some("StatusNotifierWatcher offline".into());
+                }
+                if self.view.is_none() {
+                    self.app.set_hidden(false);
+                    self.resumed(events);
+                }
+            }
+            Event::Refresh => {}
+        }
         if let Some(view) = &mut self.view {
             view.schedule(events);
         }
@@ -95,6 +157,11 @@ impl ApplicationHandler for Desktop {
             }
             _ => {}
         }
+        if matches!(event, WindowEvent::CloseRequested)
+            && self.tray.as_ref().is_some_and(|t| !t.is_closed())
+        {
+            return self.hide(events);
+        }
         let response = view.input.on_window_event(&view.window, &event);
         match event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => events.exit(),
@@ -118,6 +185,7 @@ impl ApplicationHandler for Desktop {
                     self.error = Some(error);
                     events.exit();
                 }
+                self.sync_tray();
             }
             WindowEvent::MouseInput { .. }
             | WindowEvent::KeyboardInput {

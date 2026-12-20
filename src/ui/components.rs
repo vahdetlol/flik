@@ -1,3 +1,4 @@
+use super::i18n::tr;
 use super::{charts, icons, navigation::Page, theme::*};
 use crate::model::{Sample, SampleError};
 use egui::{
@@ -62,15 +63,15 @@ pub fn optional<T>(value: Option<T>, format: impl FnOnce(T) -> String) -> String
 pub fn sample<'a, T>(ui: &mut Ui, sample: Option<&'a Sample<T>>) -> Option<&'a T> {
     match sample {
         Some(Ok(data)) => return Some(data),
-        None => loading(ui, "Waiting for the first sample…"),
-        Some(Err(SampleError::Inactive)) => empty(ui, "Unsupported on this system."),
+        None => loading(ui, tr("Waiting for the first sample…")),
+        Some(Err(SampleError::Inactive)) => empty(ui, tr("Unsupported on this system.")),
         Some(Err(error)) => {
             let message = match error {
-                _ if denied(error) => "⚠  Permission denied",
+                _ if denied(error) => tr("⚠  Permission denied"),
                 SampleError::Read(e) if e.kind() == std::io::ErrorKind::Unsupported => {
-                    "Unsupported on this system"
+                    tr("Unsupported on this system")
                 }
-                _ => "Unavailable · retrying on the next sample",
+                _ => tr("Unavailable · retrying on the next sample"),
             };
             ui.colored_label(palette().error, message)
                 .on_hover_ui(|ui| {
@@ -83,14 +84,14 @@ pub fn sample<'a, T>(ui: &mut Ui, sample: Option<&'a Sample<T>>) -> Option<&'a T
 
 pub fn loading(ui: &mut Ui, text: &str) {
     ui.horizontal_wrapped(|ui| {
-        ui.colored_label(palette().accent, "•••  Loading");
+        ui.colored_label(palette().accent, tr("•••  Loading"));
         ui.label(text);
     });
 }
 
 pub fn empty(ui: &mut Ui, text: &str) {
     ui.horizontal_wrapped(|ui| {
-        ui.colored_label(palette().muted, "—  No data");
+        ui.colored_label(palette().muted, tr("—  No data"));
         note(ui, text);
     });
 }
@@ -115,9 +116,12 @@ pub fn reading_errors(
 ) {
     if count > 0 {
         let (message, color) = if restricted {
-            ("⚠  Permission denied for some readings", palette().error)
+            (
+                tr("⚠  Permission denied for some readings"),
+                palette().error,
+            )
         } else {
-            ("Some readings unavailable", palette().warning)
+            (tr("Some readings unavailable"), palette().warning)
         };
         ui.label(
             RichText::new(format!("{message} ({count})"))

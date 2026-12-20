@@ -35,12 +35,19 @@ pub enum Page {
     Network,
     Processes,
     Sensors,
+    System,
+    Containers,
     Settings,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub turkish: bool,
+    pub tray: bool,
+    pub thresholds: [u8; 3],
+    pub warning_color: [u8; 3],
+    pub error_color: [u8; 3],
     pub theme: Theme,
     pub background: [u8; 3],
     pub foreground: [u8; 3],
@@ -68,6 +75,11 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            turkish: false,
+            tray: false,
+            thresholds: [0; 3],
+            warning_color: [240, 188, 113],
+            error_color: [255, 143, 142],
             theme: Theme::Dark,
             background: [20, 23, 28],
             foreground: [231, 236, 242],
@@ -98,7 +110,8 @@ impl Preferences {
     fn validate(&self) -> io::Result<()> {
         let mut order = self.panel_order;
         order.sort_unstable();
-        if order != [0, 1, 2, 3, 4, 5]
+        if self.thresholds.iter().any(|&v| v > 100)
+            || order != [0, 1, 2, 3, 4, 5]
             || !(250..=10000).contains(&self.refresh_ms)
             || !(30..=3600).contains(&self.history_seconds)
             || !(480..=16384).contains(&self.window_size[0])
@@ -115,6 +128,8 @@ impl Preferences {
 
     pub fn sampling(&self) -> Config {
         Config {
+            thresholds: self.thresholds,
+            turkish: self.turkish,
             refresh_interval: Duration::from_millis(self.refresh_ms.into()),
             history_duration: Duration::from_secs(self.history_seconds.into()),
             history_capacity: (self.history_seconds * 1000).div_ceil(self.refresh_ms) as usize,
@@ -124,6 +139,8 @@ impl Preferences {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Config {
+    pub thresholds: [u8; 3],
+    pub turkish: bool,
     pub refresh_interval: Duration,
     pub history_duration: Duration,
     pub history_capacity: usize,

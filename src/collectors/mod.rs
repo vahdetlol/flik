@@ -1,5 +1,6 @@
 mod cpu;
 mod disk;
+pub mod extra;
 mod gpu;
 mod memory;
 mod network;
@@ -33,10 +34,12 @@ impl Collectors {
         let memory = self.memory.collect(sampled_at);
         // Share only successful, current-round totals. Keep the PID walk close
         // to the CPU reading, before potentially slow driver and disk queries.
-        let ticks = cpu.as_ref().ok().and_then(|c| {
-            Some((self.cpu.total_ticks()?, c.logical_core_count()))
-        });
-        self.processes.set_totals(ticks, memory.as_ref().ok().map(|m| m.total_bytes));
+        let ticks = cpu
+            .as_ref()
+            .ok()
+            .and_then(|c| Some((self.cpu.total_ticks()?, c.logical_core_count())));
+        self.processes
+            .set_totals(ticks, memory.as_ref().ok().map(|m| m.total_bytes));
         let mut processes = self.processes.collect(sampled_at);
         #[cfg(target_os = "linux")]
         {

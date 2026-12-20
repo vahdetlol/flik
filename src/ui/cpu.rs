@@ -1,3 +1,4 @@
+use super::i18n::tr;
 use super::{
     charts::{self, PercentChart, Series},
     components::*,
@@ -40,41 +41,47 @@ pub fn show(ui: &mut Ui, latest: Option<&Update>, prefs: &Preferences, height: f
         metrics(
             ui,
             [
-                ("Logical CPUs", cpu.logical_core_count().to_string()),
+                (tr("Logical CPUs"), cpu.logical_core_count().to_string()),
                 (
-                    "Cores",
+                    tr("Cores"),
                     optional(cpu.physical_core_count, |n| n.to_string()),
                 ),
                 (
-                    "Load (1 min)",
+                    tr("Load (1 min)"),
                     optional(cpu.load_average, |avg| format!("{:.2}", avg[0])),
                 ),
                 (
-                    sensor_label.as_deref().unwrap_or("Temperature"),
+                    sensor_label.as_deref().unwrap_or(tr("Temperature")),
                     optional(temp, |t| temperature(t.celsius, prefs.fahrenheit)),
                 ),
             ],
         );
         if detail {
             let times = cpu.times.as_ref();
-            section(ui, "CPU time");
+            section(ui, tr("CPU time"));
             metrics(
                 ui,
                 [
-                    ("User", percent(times.map(|t| t.user_percent))),
-                    ("System", percent(times.map(|t| t.system_percent))),
-                    ("Idle", percent(times.map(|t| t.idle_percent))),
-                    ("I/O wait", percent(times.and_then(|t| t.iowait_percent))),
-                    ("Nice", percent(times.map(|t| t.nice_percent))),
-                    ("Steal", percent(times.and_then(|t| t.steal_percent))),
-                    ("Interrupts", percent(times.and_then(|t| t.irq_percent))),
-                    ("Soft IRQ", percent(times.and_then(|t| t.softirq_percent))),
+                    (tr("User"), percent(times.map(|t| t.user_percent))),
+                    (tr("System"), percent(times.map(|t| t.system_percent))),
+                    (tr("Idle"), percent(times.map(|t| t.idle_percent))),
                     (
-                        "Load (5 min)",
+                        tr("I/O wait"),
+                        percent(times.and_then(|t| t.iowait_percent)),
+                    ),
+                    ("Nice", percent(times.map(|t| t.nice_percent))),
+                    (tr("Steal"), percent(times.and_then(|t| t.steal_percent))),
+                    (tr("Interrupts"), percent(times.and_then(|t| t.irq_percent))),
+                    (
+                        tr("Soft IRQ"),
+                        percent(times.and_then(|t| t.softirq_percent)),
+                    ),
+                    (
+                        tr("Load (5 min)"),
                         optional(cpu.load_average, |a| format!("{:.2}", a[1])),
                     ),
                     (
-                        "Load (15 min)",
+                        tr("Load (15 min)"),
                         optional(cpu.load_average, |a| format!("{:.2}", a[2])),
                     ),
                 ],
@@ -105,11 +112,12 @@ fn logical_cpus(ui: &mut Ui, cpu: &Cpu, history: &History, detail: bool) {
     let shown = limit.min(cpu.logical_core_count());
     let title = if shown < cpu.logical_core_count() {
         format!(
-            "Logical CPUs · showing {shown} of {}",
+            "{} · {shown} / {}",
+            tr("Logical CPUs"),
             cpu.logical_core_count()
         )
     } else {
-        "Logical CPUs".into()
+        tr("Logical CPUs").into()
     };
     section(ui, &title);
     let spacing = ui.spacing();

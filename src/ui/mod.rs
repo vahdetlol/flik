@@ -37,7 +37,7 @@ pub struct App {
     page: Page,
     paused: bool,
     hidden: bool,
-    preferences: settings::Preferences,
+    pub(crate) preferences: settings::Preferences,
     pub(crate) extras: extras::Extras,
     processes: processes::View,
 }
@@ -77,6 +77,7 @@ impl App {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        i18n::set(self.preferences.turkish);
         self.store.poll();
         let ctx = ui.ctx();
         self.extras.fonts.poll(ctx);
@@ -145,7 +146,9 @@ impl App {
                 self.config = config;
                 self.sampler.configure(config);
             }
-            if theme::resolve(ui.ctx(), &self.preferences) != self.colors {
+            if previous.turkish != self.preferences.turkish
+                || theme::resolve(ui.ctx(), &self.preferences) != self.colors
+            {
                 ui.ctx().request_repaint();
             }
             self.store.queue(self.preferences);

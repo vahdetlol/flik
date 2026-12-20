@@ -27,6 +27,7 @@ struct Pending {
 }
 
 pub struct Sampler {
+    pub alert_error: Arc<Mutex<Option<String>>>,
     latest: Arc<Mutex<Option<Pending>>>,
     display_active: Arc<AtomicBool>,
     actions: mpsc::Sender<UserProcessAction>,
@@ -56,6 +57,27 @@ impl Sampler {
                     wake();
                 }
             })?;
+        let (alerts, messages) = mpsc::sync_channel::<String>(4);
+        let alert_error = Arc::new(Mutex::new(None));
+        let errors = alert_error.clone();
+        thread::Builder::new()
+            .name("flik-notifications".into())
+            .spawn_scoped(scope, move || {
+                for message in messages {
+                    let result = std::process::Command::new("timeout")
+                        .args(["5", "notify-send", "-a", "Flik", "Flik", &message])
+                        .output();
+                    *errors.lock().unwrap() = match result {
+                        Ok(out) if out.status.success() => None,
+                        Ok(out) => Some(format!(
+                            "notify-send · {} {}",
+                            out.status,
+                            String::from_utf8_lossy(&out.stderr)
+                        )),
+                        Err(e) => Some(e.to_string()),
+                    };
+                }
+            })?;
         let latest = Arc::new(Mutex::new(None::<Pending>));
         let slot = Arc::clone(&latest);
         let display_active = Arc::new(AtomicBool::new(true));
@@ -65,6 +87,7 @@ impl Sampler {
         thread::Builder::new()
             .name("flik-sampler".into())
             .spawn_scoped(scope, move || {
+                let mut alarms = Alarms::default();
                 let mut collectors = Collectors::default();
                 let mut timeline = Timeline::default();
                 let mut config = config;
@@ -74,6 +97,7 @@ impl Sampler {
 
                 'sampling: loop {
                     let snapshot = collectors.sample(Instant::now());
+                    alarms.check(&snapshot, config, &alerts);
                     let sampled_at = snapshot.sampled_at;
                     let mut history = timeline.record(&snapshot, config);
                     let mut guard = slot.lock().unwrap();
@@ -92,7 +116,9 @@ impl Sampler {
                     }
 
                     // Skip missed ticks instead of running a burst of catch-up samples.
-                    let mut wait = interval.checked_sub(sampled_at.elapsed()).unwrap_or(interval);
+                    let mut wait = interval
+                        .checked_sub(sampled_at.elapsed())
+                        .unwrap_or(interval);
                     loop {
                         match changes.recv_timeout(wait) {
                             Err(mpsc::RecvTimeoutError::Disconnected) => break 'sampling,
@@ -108,6 +134,7 @@ impl Sampler {
             })?;
 
         Ok(Self {
+            alert_error,
             latest,
             display_active,
             actions,
@@ -142,8 +169,63 @@ impl Sampler {
         let Some(pending) = self.latest.try_lock().ok().and_then(|mut slot| slot.take()) else {
             return false;
         };
-        let history = pending.history.into_history(displayed.take().map(|u| u.history));
-        *displayed = Some(Update { snapshot: pending.snapshot, history });
+        let history = pending
+            .history
+            .into_history(displayed.take().map(|u| u.history));
+        *displayed = Some(Update {
+            snapshot: pending.snapshot,
+            history,
+        });
         true
+    }
+}
+
+#[derive(Default)]
+struct Alarms {
+    active: [bool; 3],
+    limits: [u8; 3],
+    last: [Option<Instant>; 3],
+}
+
+impl Alarms {
+    fn check(&mut self, s: &Snapshot, config: Config, alerts: &mpsc::SyncSender<String>) {
+        if config.thresholds == [0; 3] {
+            self.active = [false; 3];
+            return;
+        }
+        let values = [
+            s.cpu.as_ref().ok().and_then(|c| c.usage_percent),
+            s.memory.as_ref().ok().map(|m| m.usage_percent()),
+            s.gpu.as_ref().ok().and_then(|g| {
+                g.devices
+                    .iter()
+                    .filter_map(|d| d.metrics.activity.usage_percent)
+                    .reduce(f32::max)
+            }),
+        ];
+        let mut lines = Vec::new();
+        for (i, value) in values.into_iter().enumerate() {
+            let limit = config.thresholds[i];
+            if limit != self.limits[i] {
+                self.active[i] = false;
+                self.limits[i] = limit;
+                self.last[i] = None;
+            }
+            let Some(value) = value else { continue };
+            if limit == 0 || value < f32::from(limit) {
+                self.active[i] = false;
+            } else if !self.active[i]
+                && self.last[i].is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
+            {
+                self.active[i] = true;
+                self.last[i] = Some(s.sampled_at);
+                let name = ["CPU", "RAM", "GPU"][i];
+                let label = if config.turkish { "eşik" } else { "threshold" };
+                lines.push(format!("{name}  {value:.1}%  ({label} {limit}%)"));
+            }
+        }
+        if !lines.is_empty() {
+            let _ = alerts.try_send(lines.join("\n"));
+        }
     }
 }

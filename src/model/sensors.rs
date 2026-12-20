@@ -28,7 +28,8 @@ impl Sensors {
                 Some((priority, temp))
             })
             .max_by(|(a, left), (b, right)| {
-                a.cmp(b).then_with(|| left.celsius.total_cmp(&right.celsius))
+                a.cmp(b)
+                    .then_with(|| left.celsius.total_cmp(&right.celsius))
             })
             .map(|(_, temp)| temp)
     }
@@ -70,6 +71,7 @@ pub struct Fan {
 pub struct Power {
     pub source: SensorSource,
     pub watts: f64,
+    pub energy_wh: f64,
     pub kind: PowerKind,
 }
 

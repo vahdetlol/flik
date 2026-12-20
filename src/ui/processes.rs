@@ -1,3 +1,4 @@
+use super::i18n::{tr, turkish};
 use super::{components::*, navigation::Page, theme::*};
 use crate::model::{
     Sample,
@@ -231,25 +232,25 @@ impl View {
         }
         let response = egui::Modal::new(egui::Id::unique("process-confirm")).show(ctx, |ui| {
             ui.set_max_width(390.0);
-            let label = SIGNALS.iter().find(|(s, _)| *s == action.signal).unwrap().1;
+            let label = tr(SIGNALS.iter().find(|(s, _)| *s == action.signal).unwrap().1);
             ui.heading(format!("{label} · PID {}", action.id.pid));
             ui.label(action.name.as_ref());
             if let Some(result) = &action.result {
                 match result {
                     Ok(()) => {
-                        ui.colored_label(palette().accent, "Signal sent.");
+                        ui.colored_label(palette().accent, tr("Signal sent."));
                     }
                     Err(error) => {
                         let reason = match error.kind() {
-                            io::ErrorKind::PermissionDenied => "Permission denied",
-                            io::ErrorKind::NotFound => "Process exited or changed",
-                            io::ErrorKind::Unsupported => "Unsupported on this system",
-                            _ => "Process action failed",
+                            io::ErrorKind::PermissionDenied => tr("Permission denied"),
+                            io::ErrorKind::NotFound => tr("Process exited or changed"),
+                            io::ErrorKind::Unsupported => tr("Unsupported on this system"),
+                            _ => tr("Process action failed"),
                         };
                         ui.colored_label(palette().error, format!("{reason} · {error}"));
                     }
                 }
-                if ui.button("Close").clicked() {
+                if ui.button(tr("Close")).clicked() {
                     ui.close();
                 }
             } else if action.request.is_some() {
@@ -257,14 +258,20 @@ impl View {
                     action.signal,
                     ProcessSignal::Terminate | ProcessSignal::Kill
                 ) {
-                    ui.colored_label(palette().warning, "Unsaved work may be lost.");
+                    ui.colored_label(palette().warning, tr("Unsaved work may be lost."));
                 }
-                ui.label("Send this signal to the selected process?");
+                ui.label(tr("Send this signal to the selected process?"));
                 ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr("Cancel")).clicked() {
                         ui.close();
                     }
-                    if ui.button(format!("Confirm {label}")).clicked()
+                    if ui
+                        .button(if turkish() {
+                            format!("{label} · Onayla")
+                        } else {
+                            format!("Confirm {label}")
+                        })
+                        .clicked()
                         && let Some(request) = action.request.take()
                         && let Err(error) = sampler.submit(request)
                     {
@@ -272,7 +279,7 @@ impl View {
                     }
                 });
             } else {
-                loading(ui, "Sending signal…");
+                loading(ui, tr("Sending signal…"));
             }
         });
         if response.should_close() && (action.request.is_some() || action.result.is_some()) {
@@ -306,34 +313,34 @@ impl View {
                 .frame(egui::Frame::new().fill(palette().bar).inner_margin(10))
                 .show(ui, |ui| self.details(ui, reading, id, prefs));
         }
-        heading(ui, Page::Processes, "100% CPU = one logical CPU", "");
+        heading(ui, Page::Processes, tr("100% CPU = one logical CPU"), "");
         let filter_changed = ui
             .horizontal(|ui| {
                 let width = (ui.available_width() - 150.0).clamp(120.0, 380.0);
                 let search = ui.add(
                     TextEdit::singleline(&mut self.query)
                         .id_salt("process-filter")
-                        .hint_text("Filter by name, PID, user or command")
+                        .hint_text(tr("Filter by name, PID, user or command"))
                         .desired_width(width),
                 );
                 if std::mem::take(&mut self.focus_search) {
                     search.request_focus();
                 }
                 if ui
-                    .add_enabled(!self.query.is_empty(), Button::new("Clear"))
+                    .add_enabled(!self.query.is_empty(), Button::new(tr("Clear")))
                     .clicked()
                 {
                     self.query.clear();
                     search.request_focus();
                     return true;
                 }
-                ui.menu_button("Columns", |ui| {
-                    ui.small("Name is always visible");
-                    ui.small("Narrow windows hide extra columns.");
+                ui.menu_button(tr("Columns"), |ui| {
+                    ui.small(tr("Name is always visible"));
+                    ui.small(tr("Narrow windows hide extra columns."));
                     for (enabled, col) in prefs.process_columns.iter_mut().zip(&COLUMNS[1..]) {
-                        ui.checkbox(enabled, col.title);
+                        ui.checkbox(enabled, tr(col.title));
                     }
-                    if ui.button("Show all").clicked() {
+                    if ui.button(tr("Show all")).clicked() {
                         prefs.process_columns.fill(true);
                     }
                 });
@@ -346,13 +353,13 @@ impl View {
         let previous = (self.filter, prefs.process_tree);
         let narrow = ui.available_width() < 560.0;
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut prefs.process_tree, "Process tree");
+            ui.checkbox(&mut prefs.process_tree, tr("Process tree"));
             let states = [
-                (Filter::All, "All"),
-                (Filter::Running, "Running"),
-                (Filter::Sleeping, "Sleeping"),
-                (Filter::Stopped, "Stopped"),
-                (Filter::Zombie, "Zombie"),
+                (Filter::All, tr("All")),
+                (Filter::Running, tr("Running")),
+                (Filter::Sleeping, tr("Sleeping")),
+                (Filter::Stopped, tr("Stopped")),
+                (Filter::Zombie, tr("Zombie")),
             ];
             let selected = states
                 .iter()
@@ -413,13 +420,15 @@ impl View {
             self.rebuild(processes, prefs.process_tree, &order);
         }
         ui.small(format!(
-            "{} / {} Processes · {}",
+            "{} / {} {} · {}",
             self.matches,
             processes.entries.len(),
-            if prefs.process_tree {
-                "Parent rows include subprocess usage."
-            } else {
-                "Select a name for details."
+            tr("Processes"),
+            match (prefs.process_tree, turkish()) {
+                (true, true) => "Üst satırlar alt işlemlerin kullanımını da içerir.",
+                (true, false) => "Parent rows include subprocess usage.",
+                (false, true) => "Ayrıntılar için bir ad seçin.",
+                (false, false) => "Select a name for details.",
             }
         ));
         let sorted = header(ui, columns, Some(&mut order));
@@ -436,9 +445,9 @@ impl View {
             empty(
                 ui,
                 if processes.entries.is_empty() {
-                    "No processes reported."
+                    tr("No processes reported.")
                 } else {
-                    "No matching processes."
+                    tr("No matching processes.")
                 },
             );
             return;
@@ -459,7 +468,7 @@ impl View {
                         ui.painter().rect_filled(rect, 2, palette().bar);
                         let rects = cells(rect, columns);
                         column_rules(ui, &rects);
-                        let title = format!("{} · {count}", label);
+                        let title = format!("{} · {count}", tr(label));
                         cell(
                             ui,
                             rects[0].shrink2(vec2(5.0, 0.0)),
@@ -512,17 +521,21 @@ impl View {
         prefs: &Preferences,
     ) {
         ui.horizontal(|ui| {
-            if ui.button("Close").on_hover_text("Esc").clicked() {
+            if ui.button(tr("Close")).on_hover_text("Esc").clicked() {
                 self.selected = None;
                 ui.ctx().request_repaint();
             }
-            ui.heading(format!("Process · PID {}", id.pid));
+            ui.heading(format!(
+                "{} · PID {}",
+                if turkish() { "Süreç" } else { "Process" },
+                id.pid
+            ));
         });
         let Some(data) = sample(ui, reading) else {
             return;
         };
         let Some(p) = data.entries.iter().find(|p| p.id == id) else {
-            empty(ui, "Process exited or is no longer visible.");
+            empty(ui, tr("Process exited or is no longer visible."));
             return;
         };
         ScrollArea::vertical()
@@ -531,70 +544,70 @@ impl View {
                 ui.strong(p.name.as_ref());
                 ui.horizontal_wrapped(|ui| {
                     for (signal, label) in SIGNALS {
-                        if ui.button(label).clicked() {
+                        if ui.button(tr(label)).clicked() {
                             self.action = Some(Action::new(p, signal));
                         }
                     }
                 });
-                section(ui, "Identity");
-                metric(ui, "Parent PID", p.ppid.to_string());
-                metric(ui, "User", username(p));
+                section(ui, tr("Identity"));
+                metric(ui, tr("Parent PID"), p.ppid.to_string());
+                metric(ui, tr("User"), username(p));
                 metric(
                     ui,
-                    "State",
+                    tr("State"),
                     match p.state {
-                        'R' => "Running".into(),
-                        'S' => "Sleeping".into(),
-                        'D' => "Uninterruptible sleep".into(),
-                        'I' => "Idle".into(),
-                        'T' => "Stopped".into(),
-                        't' => "Tracing stop".into(),
-                        'Z' => "Zombie".into(),
+                        'R' => tr("Running").into(),
+                        'S' => tr("Sleeping").into(),
+                        'D' => tr("Uninterruptible sleep").into(),
+                        'I' => tr("Idle").into(),
+                        'T' => tr("Stopped").into(),
+                        't' => tr("Tracing stop").into(),
+                        'Z' => tr("Zombie").into(),
                         other => other.to_string(),
                     },
                 );
                 metric(
                     ui,
-                    "Uptime",
+                    tr("Uptime"),
                     optional(p.uptime, |d| {
                         let s = d.as_secs();
                         format!("{}h {:02}m {:02}s", s / 3600, s / 60 % 60, s % 60)
                     }),
                 );
-                section(ui, "Resources");
+                section(ui, tr("Resources"));
                 metrics(
                     ui,
                     [
                         ("CPU", percent(p.cpu_percent)),
                         ("GPU", percent(p.gpu_percent)),
-                        ("CPU average", percent(p.cpu_average_percent)),
-                        ("System share", percent(p.cpu_total_percent)),
-                        ("Threads", p.threads.to_string()),
-                        ("Priority", p.priority.to_string()),
+                        (tr("CPU average"), percent(p.cpu_average_percent)),
+                        (tr("System share"), percent(p.cpu_total_percent)),
+                        (tr("Threads"), p.threads.to_string()),
+                        (tr("Priority"), p.priority.to_string()),
                         ("Nice", p.nice.to_string()),
-                        ("Resident", optional(p.rss_bytes, bytes)),
-                        ("RAM share", percent(p.ram_percent)),
-                        ("Virtual", bytes(p.virtual_memory_bytes)),
+                        (tr("Resident"), optional(p.rss_bytes, bytes)),
+                        (tr("RAM share"), percent(p.ram_percent)),
+                        (tr("Virtual"), bytes(p.virtual_memory_bytes)),
                     ],
                 );
-                section(ui, "Storage I/O");
+                section(ui, tr("Storage I/O"));
                 if let Some(io) = &p.io {
                     metric(
                         ui,
-                        "Read",
+                        tr("Read"),
                         rate(io.read_bytes_per_second, prefs.rates_in_bits),
                     );
                     metric(
                         ui,
-                        "Write",
+                        tr("Write"),
                         rate(io.write_bytes_per_second, prefs.rates_in_bits),
                     );
-                    metric(ui, "Total read", bytes(io.read_bytes));
-                    metric(ui, "Total written", bytes(io.write_bytes));
+                    metric(ui, tr("Total read"), bytes(io.read_bytes));
+                    metric(ui, tr("Total written"), bytes(io.write_bytes));
                 } else {
-                    empty(ui, "No I/O counters available.");
+                    empty(ui, tr("No I/O counters available."));
                 }
-                section(ui, "Command line");
+                section(ui, tr("Command line"));
                 if let Some(cmd) = p.command_line.as_deref().filter(|cmd| !cmd.is_empty()) {
                     ui.add(
                         egui::Label::new(RichText::new(cmd).monospace())
@@ -602,10 +615,10 @@ impl View {
                             .selectable(true),
                     );
                     if p.command_line_truncated {
-                        note(ui, "Command line truncated.");
+                        note(ui, tr("Command line truncated."));
                     }
                 } else {
-                    empty(ui, "No command line available.");
+                    empty(ui, tr("No command line available."));
                 }
             });
     }
@@ -628,13 +641,23 @@ pub fn summary(
     cache: &mut Option<[usize; SUMMARY_LIMIT]>,
 ) {
     let data = reading.as_ref().ok();
-    let total = data.map(|p| format!("{} total · sorted by CPU", p.entries.len()));
+    let total = data.map(|p| {
+        format!(
+            "{} {}",
+            p.entries.len(),
+            if turkish() {
+                "süreç · CPU sırasına göre"
+            } else {
+                "total · sorted by CPU"
+            }
+        )
+    });
     heading(ui, Page::Processes, total.as_deref().unwrap_or(""), "");
     let Some(processes) = sample(ui, Some(reading)) else {
         return;
     };
     if processes.entries.is_empty() {
-        empty(ui, "No processes reported.");
+        empty(ui, tr("No processes reported."));
         return;
     }
     // Keep the dashboard summary focused on CPU and memory.
@@ -796,13 +819,15 @@ fn header(ui: &mut Ui, columns: [f32; 9], mut order: Option<&mut Order>) -> bool
             cell(
                 ui,
                 rect,
-                RichText::new(col.title).size(SMALL).color(palette().muted),
+                RichText::new(tr(col.title))
+                    .size(SMALL)
+                    .color(palette().muted),
                 align,
             );
             continue;
         };
         let selected = col.key == order.sort;
-        let label = RichText::new(col.title).size(SMALL).color(if selected {
+        let label = RichText::new(tr(col.title)).size(SMALL).color(if selected {
             palette().accent
         } else {
             palette().label
@@ -824,9 +849,17 @@ fn header(ui: &mut Ui, columns: [f32; 9], mut order: Option<&mut Order>) -> bool
         }
         if response
             .on_hover_ui(|ui| {
-                ui.label(format!("Sort by {}", col.title));
+                ui.label(if turkish() {
+                    format!("{} ile sırala", tr(col.title))
+                } else {
+                    format!("Sort by {}", col.title)
+                });
                 if col.key == ProcessSort::Gpu {
-                    ui.label("GPU usage is summed across devices and includes child processes in tree view. Totals can exceed 100%. A dash means no reading.");
+                    ui.label(if turkish() {
+                        "GPU kullanımı kartlar arasında toplanır. Ağaç görünümünde alt süreçler de toplama dahildir. Toplam %100’ü aşabilir. — ölçüm yok demektir."
+                    } else {
+                        "GPU usage is summed across devices and includes child processes in tree view. Totals can exceed 100%. A dash means no reading."
+                    });
                 }
             })
             .clicked()
@@ -898,7 +931,7 @@ fn row(
                         egui::Sense::click(),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(if expanded { "Collapse" } else { "Expand" });
+                    .on_hover_text(tr(if expanded { "Collapse" } else { "Expand" }));
                 toggle = response.clicked();
                 let center = arrow.center();
                 let points = if expanded {
@@ -951,7 +984,7 @@ fn row(
     title.on_hover_ui(|ui| {
         ui.label(format!("{} · PID {} · {}", p.name, p.id.pid, p.state));
         if open.is_some() {
-            ui.small("Includes all subprocesses");
+            ui.small(tr("Includes all subprocesses"));
         }
         if let Some(cmd) = p.command_line.as_deref().filter(|s| !s.is_empty()) {
             ui.label(cmd);
