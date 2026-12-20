@@ -37,7 +37,7 @@ impl Collectors {
             Some((self.cpu.total_ticks()?, c.logical_core_count()))
         });
         self.processes.set_totals(ticks, memory.as_ref().ok().map(|m| m.total_bytes));
-        let processes = self.processes.collect(sampled_at);
+        let mut processes = self.processes.collect(sampled_at);
         #[cfg(target_os = "linux")]
         {
             self.gpu.pids = std::mem::take(&mut self.processes.pids);
@@ -46,6 +46,21 @@ impl Collectors {
         #[cfg(target_os = "linux")]
         {
             self.processes.pids = std::mem::take(&mut self.gpu.pids);
+        }
+        if let (Ok(table), Ok(gpu)) = (&mut processes, &gpu) {
+            let mut usage = std::collections::HashMap::<u32, f32>::new();
+            for device in &gpu.devices {
+                for client in device.processes.iter().flatten() {
+                    if let Some(percent) = client.activity.usage_percent {
+                        *usage.entry(client.pid).or_default() += percent;
+                    }
+                }
+            }
+            if !usage.is_empty() {
+                for process in &mut table.entries {
+                    process.gpu_percent = usage.get(&process.id.pid).copied();
+                }
+            }
         }
         Snapshot {
             sampled_at,

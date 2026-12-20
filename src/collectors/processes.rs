@@ -142,6 +142,7 @@ impl Collector for ProcessesCollector {
                 uid: cached.uid,
                 user: cached.uid.and_then(|uid| users?.get(&uid)).cloned(),
                 cpu_percent,
+                gpu_percent: None,
                 cpu_total_percent,
                 cpu_average_percent,
                 rss_bytes,

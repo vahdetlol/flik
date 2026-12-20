@@ -38,6 +38,8 @@ pub struct Process {
     pub user: Option<Arc<str>>,
     /// 100% is one logical CPU. Interval values need two comparable readings.
     pub cpu_percent: Option<f32>,
+    /// Sum of reported utilization across GPUs, where 100% is one device.
+    pub gpu_percent: Option<f32>,
     /// Share of all logical CPUs together, in the range 0..=100.
     pub cpu_total_percent: Option<f32>,
     /// Average since process start, on the same scale as cpu_percent.
@@ -103,6 +105,7 @@ pub enum ProcessSort {
     User,
     Uid,
     Cpu,
+    Gpu,
     AverageCpu,
     Rss,
     VirtualMemory,
@@ -133,6 +136,7 @@ impl ProcessSort {
             Self::User => optional(x.user.as_deref(), y.user.as_deref(), descending),
             Self::Uid => optional(x.uid, y.uid, descending),
             Self::Cpu => optional(x.cpu_percent, y.cpu_percent, descending),
+            Self::Gpu => optional(x.gpu_percent, y.gpu_percent, descending),
             Self::AverageCpu => optional(x.cpu_average_percent, y.cpu_average_percent, descending),
             Self::Rss => optional(x.rss_bytes, y.rss_bytes, descending),
             Self::VirtualMemory => x.virtual_memory_bytes.cmp(&y.virtual_memory_bytes),
@@ -177,6 +181,7 @@ fn optional<T: PartialOrd>(x: Option<T>, y: Option<T>, reversed: bool) -> Orderi
 #[derive(Clone, Copy)]
 pub struct ProcessUsage {
     pub cpu: Option<f32>,
+    pub gpu: Option<f32>,
     pub rss: Option<u64>,
     pub threads: u64,
     pub read: Option<f64>,
@@ -187,6 +192,7 @@ impl ProcessUsage {
     pub fn from_process(p: &Process) -> Self {
         Self {
             cpu: p.cpu_percent,
+            gpu: p.gpu_percent,
             rss: p.rss_bytes,
             threads: u64::from(p.threads),
             read: p.io.as_ref().and_then(|io| io.read_bytes_per_second),
@@ -203,6 +209,7 @@ impl ProcessUsage {
             }
         }
         self.cpu = add(self.cpu, other.cpu, |x, y| x + y);
+        self.gpu = add(self.gpu, other.gpu, |x, y| x + y);
         self.rss = add(self.rss, other.rss, u64::saturating_add);
         self.threads += other.threads;
         self.read = add(self.read, other.read, |x, y| x + y);
@@ -220,6 +227,7 @@ impl ProcessSort {
         let (x, y) = if descending { (b.1, a.1) } else { (a.1, b.1) };
         let order = match self {
             Self::Cpu => optional(x.cpu, y.cpu, descending),
+            Self::Gpu => optional(x.gpu, y.gpu, descending),
             Self::Rss => optional(x.rss, y.rss, descending),
             Self::Threads => x.threads.cmp(&y.threads),
             Self::ReadRate => optional(x.read, y.read, descending),

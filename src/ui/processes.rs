@@ -566,6 +566,7 @@ impl View {
                     ui,
                     [
                         ("CPU", percent(p.cpu_percent)),
+                        ("GPU", percent(p.gpu_percent)),
                         ("CPU average", percent(p.cpu_average_percent)),
                         ("System share", percent(p.cpu_total_percent)),
                         ("Threads", p.threads.to_string()),
@@ -636,7 +637,10 @@ pub fn summary(
         empty(ui, "No processes reported.");
         return;
     }
-    let columns = columns(ui.available_width(), [true; 7], 2);
+    // Keep the dashboard summary focused on CPU and memory.
+    let mut enabled = [true; 8];
+    enabled[2] = false;
+    let columns = columns(ui.available_width(), enabled, 2);
     header(ui, columns, None);
     let step = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
     let count = ((bottom - ui.next_widget_position().y) / step)
@@ -690,7 +694,7 @@ struct Column {
     width: f32,
 }
 
-const COLUMNS: [Column; 8] = [
+const COLUMNS: [Column; 9] = [
     Column {
         title: "Name",
         key: ProcessSort::Name,
@@ -704,6 +708,11 @@ const COLUMNS: [Column; 8] = [
     Column {
         title: "CPU",
         key: ProcessSort::Cpu,
+        width: 0.9,
+    },
+    Column {
+        title: "GPU",
+        key: ProcessSort::Gpu,
         width: 0.9,
     },
     Column {
@@ -735,8 +744,8 @@ const COLUMNS: [Column; 8] = [
 
 // Keep column indices stable when intermediate fields are hidden.
 // Reserve space for the sort key first, then fit enabled fields in table order.
-fn columns(width: f32, enabled: [bool; 7], sort: usize) -> [f32; 8] {
-    let mut weights = [0.0; 8];
+fn columns(width: f32, enabled: [bool; 8], sort: usize) -> [f32; 9] {
+    let mut weights = [0.0; 9];
     weights[0] = COLUMNS[0].width;
     let mut remaining = width - 155.0;
     for i in std::iter::once(sort).chain(1..COLUMNS.len()) {
@@ -752,12 +761,12 @@ fn columns(width: f32, enabled: [bool; 7], sort: usize) -> [f32; 8] {
     weights
 }
 
-fn layout(ui: &mut Ui, columns: [f32; 8], height: f32) -> [Rect; 8] {
+fn layout(ui: &mut Ui, columns: [f32; 9], height: f32) -> [Rect; 9] {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
     cells(rect, columns)
 }
 
-fn column_rules(ui: &Ui, rects: &[Rect; 8]) {
+fn column_rules(ui: &Ui, rects: &[Rect; 9]) {
     let half_gap = ui.spacing().item_spacing.y * 0.5;
     for rect in rects.iter().skip(1).filter(|rect| rect.width() > 0.0) {
         ui.painter().vline(
@@ -768,7 +777,7 @@ fn column_rules(ui: &Ui, rects: &[Rect; 8]) {
     }
 }
 
-fn header(ui: &mut Ui, columns: [f32; 8], mut order: Option<&mut Order>) -> bool {
+fn header(ui: &mut Ui, columns: [f32; 9], mut order: Option<&mut Order>) -> bool {
     let rects = layout(ui, columns, 24.0);
     if order.is_some() {
         column_rules(ui, &rects);
@@ -816,6 +825,9 @@ fn header(ui: &mut Ui, columns: [f32; 8], mut order: Option<&mut Order>) -> bool
         if response
             .on_hover_ui(|ui| {
                 ui.label(format!("Sort by {}", col.title));
+                if col.key == ProcessSort::Gpu {
+                    ui.label("GPU usage is summed across devices and includes child processes in tree view. Totals can exceed 100%. A dash means no reading.");
+                }
             })
             .clicked()
         {
@@ -836,7 +848,7 @@ fn header(ui: &mut Ui, columns: [f32; 8], mut order: Option<&mut Order>) -> bool
 
 fn row(
     ui: &mut Ui,
-    columns: [f32; 8],
+    columns: [f32; 9],
     p: &Process,
     depth: usize,
     usage: ProcessUsage,
@@ -857,7 +869,7 @@ fn row(
         ui.painter()
             .rect_filled(row.expand2(vec2(3.0, 1.0)), 2, palette().track);
     }
-    let [name, pid, cpu, rss, user, threads, read, write] = rects;
+    let [name, pid, cpu, gpu, rss, user, threads, read, write] = rects;
     let mut name = name;
     if depth > 0 {
         name.min.x += (depth as f32 * 12.0).min(name.width() * 0.55);
@@ -950,6 +962,9 @@ fn row(
     }
     if cpu.width() > 0.0 {
         number(ui, cpu, percent(usage.cpu));
+    }
+    if gpu.width() > 0.0 {
+        number(ui, gpu, percent(usage.gpu));
     }
     if rss.width() > 0.0 {
         number(ui, rss, optional(usage.rss, bytes));

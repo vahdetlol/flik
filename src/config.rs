@@ -56,7 +56,7 @@ pub struct Preferences {
     pub show_cores: bool,
     pub panels: [bool; 6],
     pub panel_order: [usize; 6],
-    pub process_columns: [bool; 7],
+    pub process_columns: [bool; 8],
     pub startup: Page,
     pub process_tree: bool,
     pub process_commands: bool,
@@ -83,7 +83,7 @@ impl Default for Preferences {
             show_cores: true,
             panels: [true; 6],
             panel_order: [0, 1, 2, 3, 4, 5],
-            process_columns: [true; 7],
+            process_columns: [true; 8],
             startup: Page::Overview,
             process_tree: true,
             process_commands: false,
@@ -103,7 +103,7 @@ impl Preferences {
             || !(30..=3600).contains(&self.history_seconds)
             || !(480..=16384).contains(&self.window_size[0])
             || !(340..=16384).contains(&self.window_size[1])
-            || self.process_sort_column >= 8
+            || self.process_sort_column > self.process_columns.len()
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -163,8 +163,25 @@ fn load(path: &Path) -> io::Result<Option<Preferences>> {
             "Empty or oversized configuration",
         ));
     }
-    let prefs: Preferences =
+    let mut settings: toml::Table =
         toml::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    // Older configurations stored Memory immediately after CPU. Name is
+    // counted in the sort index but omitted from the visibility flags.
+    if let Some(columns) = settings
+        .get_mut("process_columns")
+        .and_then(|v| v.as_array_mut())
+        && columns.len() == 7
+    {
+        columns.insert(2, toml::Value::Boolean(true));
+        if let Some(toml::Value::Integer(index)) = settings.get_mut("process_sort_column")
+            && *index >= 3
+        {
+            *index = index.saturating_add(1);
+        }
+    }
+    let prefs: Preferences = settings
+        .try_into()
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     prefs.validate()?;
     Ok(Some(prefs))
 }
