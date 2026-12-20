@@ -61,6 +61,17 @@ pub fn resolve(ctx: &egui::Context, prefs: &Preferences) -> Palette {
     };
     let [bg, fg, accent, memory, gpu] = match theme {
         Theme::Dark | Theme::System => return DARK,
+        Theme::Black => {
+            return Palette {
+                canvas: Color32::BLACK,
+                bar: Color32::BLACK,
+                track: Color32::from_gray(28),
+                rule: Color32::from_gray(50),
+                hover: Color32::from_gray(40),
+                selected: Color32::from_rgb(23, 48, 41),
+                ..DARK
+            };
+        }
         Theme::Light => [
             [246, 248, 251],
             [28, 36, 49],

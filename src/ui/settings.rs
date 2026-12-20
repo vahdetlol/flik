@@ -47,6 +47,7 @@ pub fn show(ui: &mut Ui, prefs: &mut Preferences, store: &mut Store) {
             Theme::Catppuccin,
             Theme::Nord,
             Theme::Gruvbox,
+            Theme::Black,
             Theme::Custom,
         ] {
             ui.selectable_value(&mut prefs.theme, theme, format!("{theme:?}"));

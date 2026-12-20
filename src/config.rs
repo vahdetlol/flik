@@ -14,6 +14,7 @@ use std::{
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
     Dark,
+    Black,
     Light,
     System,
     Catppuccin,
